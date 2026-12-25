@@ -126,7 +126,12 @@ are run by [RTen](https://crates.io/crates/rten). It is translated by
 
 ## License
 
-[MIT](LICENSE)
+QuickLingo is free to use, change and share under the [MIT license](LICENSE).
 
 The lists of letters in `assets` come from PP-OCR, which is under the Apache 2.0 license.
 So are PP-OCR and Hy-MT3 themselves. llama.cpp is under the MIT license.
+
+`QuickLingo.exe` also contains software, data and fonts made by others. Their licenses are
+in `THIRD-PARTY-LICENSES.txt`, next to the program in every
+[release](https://github.com/XxRoyxX0308/QuickLingo/releases/latest). Pass that file on
+together with the program.
