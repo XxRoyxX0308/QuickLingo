@@ -1,0 +1,132 @@
+# QuickLingo
+
+Translates words and passages anywhere on the screen, for Windows, written in Rust. Hold
+two keys and point at a word, and what it means appears right beside it.
+
+QuickLingo looks at the picture on the screen. So it works everywhere: on websites, in
+PDFs, in games, on photos, and on the subtitles of a movie.
+
+Everything happens on your own computer. There is no account, and nothing you read is
+ever sent anywhere.
+
+## Using it
+
+| To do this | Do this |
+| --- | --- |
+| Look up a word | Hold `Alt+Q` and point at it. Move on to other words while you hold the keys. |
+| Translate a passage | Press `Alt+W`, then drag over the text |
+| Translate a whole paragraph | Press `Alt+W`, then click it |
+| Add another piece to the passage | Drag over it, or click it, as often as you like |
+| Remove a piece | Click it |
+| Copy the translation | `Ctrl+C` |
+| Close the passage | `Esc`, a right click, or `Alt+W` again |
+
+Other keys, the language to translate into, and starting with Windows can be chosen in
+the window. Closing the window keeps QuickLingo running. Its icon beside the clock opens
+it again.
+
+### Words
+
+A word is translated with the text around it. "Bank" is something else beside a river than
+in a letter about money. If it belongs to an idiom, you get the meaning of the whole
+idiom, even if its parts are not next to each other. Below that stands the translation of
+the sentence.
+
+### Passages
+
+The screen stands still while you choose, so there is no need to stop a movie. A sentence
+that is spread over the screen, such as in two columns or two speech bubbles, can be
+chosen piece by piece. All pieces are translated together, in the order in which you
+choose them.
+
+## The first start
+
+QuickLingo downloads what it needs once, 5.2 GB in total, to `%LOCALAPPDATA%\QuickLingo`.
+After that it works without internet. Delete that folder to get the space back.
+
+It needs Windows 10 version 2004 or newer. A graphics card with 8 GB of memory is
+recommended. It works without one, but then every answer takes a while. While nobody uses
+QuickLingo for 15 minutes, it gives the memory back, and the next answer takes a few
+seconds longer.
+
+If it says that something is missing, install the
+[Visual C++ runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) of Microsoft. Most
+computers have it already.
+
+## Good to know
+
+- It reads English, Chinese, Japanese, Korean, Russian and other languages with Cyrillic
+  letters, and most languages with Latin letters. Text from top to bottom works too.
+- In Vietnamese, some letters with two accents are not recognized.
+- It cannot read Arabic, Hebrew, Thai, Hindi and Greek, but it can translate into them.
+- Movies from services that protect them, such as Netflix, can be black for QuickLingo.
+- The cards with translations do not show up in screenshots and recordings. Otherwise
+  QuickLingo would read its own words.
+- Translations are made by a language model. They are good, but not always right.
+
+## Building
+
+Needs [Rust](https://rustup.rs) with the Visual Studio C++ build tools.
+
+    cargo run --release
+
+The finished program is the single file `target\release\quicklingo.exe`. It can be copied
+anywhere.
+
+## Tests
+
+    cargo test
+
+These tests draw the cards and drive the real window contents off screen. Set
+`QUICKLINGO_SHOTS` to an existing folder to save screenshots.
+
+Other tests run only when asked for. The first ones read and translate pictures with the
+real models. The next one uses the real screen, mouse and keyboard, so do not touch
+anything while it runs. The last one downloads everything but the big model:
+
+    cargo test --release --test engine -- --ignored --nocapture
+    cargo test --release --test live -- --ignored --nocapture
+    cargo test --release --test download -- --ignored --nocapture
+
+## Code
+
+From the keys to the card:
+
+1. `desk.rs` hears that the keys are pressed.
+2. `look.rs` or `pick.rs` takes a picture of the screen.
+3. `sight.rs` finds the text in it, and reads the part that matters.
+4. `passage.rs` puts the lines together, and finds the word and its sentence.
+5. `translator.rs` asks the language model.
+6. `bubble.rs` shows the answer.
+
+| File | Job |
+| --- | --- |
+| `desk.rs` | Everything outside of the window: keys, cards, and the icon beside the clock |
+| `look.rs` | Looking up the word under the mouse |
+| `pick.rs` | Choosing a passage |
+| `sight.rs` | A part of the screen with its text |
+| `ocr.rs` | Finding and reading lines in a picture |
+| `passage.rs` | Lines to passages, words and sentences |
+| `translator.rs` | The language model, and what it is asked |
+| `bubble.rs`, `layer.rs` | The card, and the kind of window it is in |
+| `paint.rs` | Drawing text and shapes |
+| `screen.rs`, `picture.rs` | Screens, screenshots, and pictures in general |
+| `shortcut.rs`, `tray.rs`, `system.rs` | Keys, the icon beside the clock, and help with Windows |
+| `tools.rs`, `kit.rs` | What to download, and downloading it |
+| `app.rs`, `theme.rs` | The window and its looks |
+| `lang.rs`, `store.rs` | The languages, and saved choices |
+
+To add a language to translate into, add it to the list in `lang.rs`.
+
+Text is read by the models of [PP-OCR](https://github.com/PaddlePaddle/PaddleOCR), which
+are run by [RTen](https://crates.io/crates/rten). It is translated by
+[Hy-MT3](https://huggingface.co/tencent/Hy-MT3-7B), which is run by
+[llama.cpp](https://github.com/ggml-org/llama.cpp). The window is made with
+[egui](https://crates.io/crates/egui).
+
+## License
+
+[MIT](LICENSE)
+
+The lists of letters in `assets` come from PP-OCR, which is under the Apache 2.0 license.
+So are PP-OCR and Hy-MT3 themselves. llama.cpp is under the MIT license.
