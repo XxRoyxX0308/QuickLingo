@@ -11,10 +11,12 @@ use crate::shortcut::Shortcut;
 use crate::store::Settings;
 use crate::system::{DESK, copy, create_window, explain};
 use crate::tools::Tools;
+use crate::translator::Stop;
 use crate::tray::{self, Choice, Tray};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
+use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -38,7 +40,9 @@ pub enum Event {
         pieces: Vec<Piece>,
         marks: Vec<Vec<Area>>,
     },
-    /// The keys are not held any more.
+    /// The keys of a shortcut are not held any more.
+    Released,
+    /// A problem was shown long enough.
     Done(u32),
     /// While a passage is chosen.
     Input(Input),
@@ -110,6 +114,8 @@ impl Desk {
                         bubble,
                         session: 0,
                         pick: None,
+                        look: None,
+                        held: false,
                         said: String::new(),
                     };
                     work.register();
@@ -177,6 +183,10 @@ struct Work {
     /// Counts up every time a shortcut is used. What belongs to an earlier one comes too late.
     session: u32,
     pick: Option<Pick>,
+    /// Stops looking up words, while that is going on.
+    look: Option<Arc<Stop>>,
+    /// Whether the keys of a shortcut are still held.
+    held: bool,
     /// The latest translation, for copying it.
     said: String,
 }
@@ -203,23 +213,26 @@ impl Work {
     fn handle(&mut self, event: Event) {
         match event {
             Event::Word => {
-                self.settings.word.keep_menus_closed();
                 // While a passage is chosen, the screen is covered.
-                if self.pick.is_none()
+                if self.press(self.settings.word)
+                    && self.pick.is_none()
                     && let Some(tools) = self.begin(self.settings.word)
                 {
                     let look = Look {
-                        shortcut: self.settings.word,
                         language: self.settings.language,
                         tools,
                         mailbox: self.mailbox.clone(),
                         session: self.session,
                     };
-                    look.start();
+                    let over = Arc::<Stop>::default();
+                    look.start(over.clone());
+                    self.look = Some(over);
                 }
             }
             Event::Passage => {
-                self.settings.passage.keep_menus_closed();
+                if !self.press(self.settings.passage) {
+                    return;
+                }
                 // The same keys also close it.
                 if self.pick.is_some() {
                     self.close();
@@ -256,6 +269,12 @@ impl Work {
                     && let Some(pick) = &mut self.pick
                 {
                     pick.mark(&pieces, marks);
+                }
+            }
+            Event::Released => {
+                self.held = false;
+                if self.look.is_some() {
+                    self.close();
                 }
             }
             Event::Done(session) => {
@@ -299,6 +318,24 @@ impl Work {
         }
     }
 
+    /// Returns whether the keys were really pressed. The keyboard repeats keys that are held, and
+    /// Windows can take that for the next time.
+    fn press(&mut self, shortcut: Shortcut) -> bool {
+        if self.held {
+            return false;
+        }
+        self.held = true;
+        shortcut.keep_menus_closed();
+        let mailbox = self.mailbox.clone();
+        std::thread::spawn(move || {
+            while shortcut.is_held() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            mailbox.send(Event::Released);
+        });
+        true
+    }
+
     /// Starts something new, if everything for it is there.
     fn begin(&mut self, shortcut: Shortcut) -> Option<Arc<Tools>> {
         self.close();
@@ -319,9 +356,9 @@ impl Work {
         let _ = self.bubble.show(&card, Area::new(x, y, 1, 1), "en");
         let (mailbox, session) = (self.mailbox.clone(), self.session);
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(2));
+            std::thread::sleep(Duration::from_secs(2));
             while shortcut.is_held() {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(50));
             }
             mailbox.send(Event::Done(session));
         });
@@ -331,6 +368,9 @@ impl Work {
     fn close(&mut self) {
         self.session += 1;
         self.pick = None;
+        if let Some(look) = self.look.take() {
+            look.stop();
+        }
         self.bubble.hide();
         self.said.clear();
     }

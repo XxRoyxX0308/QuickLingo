@@ -10,6 +10,7 @@ use quicklingo::layer::Layer;
 use quicklingo::paint::{CARD, Canvas, INK, Painter, Rect, Style};
 use quicklingo::picture::Area;
 use quicklingo::screen::{Screen, capture, mouse, use_real_dots};
+use quicklingo::shortcut::Shortcut;
 use quicklingo::store::Settings;
 use quicklingo::system::create_window;
 use quicklingo::tools::{Tools, default_folder};
@@ -87,17 +88,19 @@ fn listen(milliseconds: u64) {
     }
 }
 
-/// Lets go of all keys and puts the mouse back, even if the test fails.
-struct Tidy((i32, i32));
+/// Lets go of all keys and puts the mouse back if it was moved, even if the test fails.
+struct Tidy(Option<(i32, i32)>);
 
 impl Drop for Tidy {
     fn drop(&mut self) {
-        for held in [VK_Q, VK_W, VK_MENU] {
+        for held in [VK_Q, VK_W, VK_MENU, VK_F24] {
             if unsafe { GetAsyncKeyState(held.0 as i32) } < 0 {
                 key(held, false);
             }
         }
-        let _ = unsafe { SetCursorPos(self.0.0, self.0.1) };
+        if let Some((x, y)) = self.0 {
+            let _ = unsafe { SetCursorPos(x, y) };
+        }
     }
 }
 
@@ -150,11 +153,85 @@ fn shot(name: &str, page: HWND) {
     common::save(name, &picture);
 }
 
+/// Holds a key down for a while. A real keyboard repeats it all the time.
+fn hold(held: VIRTUAL_KEY, milliseconds: u64) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(milliseconds) {
+        key(held, true);
+        wait(33);
+    }
+}
+
+/// Uses only F24, which hardly any keyboard has, and a small page below the mouse. So this can run
+/// while someone uses the computer.
+#[test]
+#[ignore = "shows something on the screen"]
+fn a_card_stays_while_the_keys_are_held() {
+    use_real_dots();
+    let (x, y) = mouse();
+    let _tidy = Tidy(None);
+    let (width, height) = (420, 60);
+    let painter = Painter::new().unwrap();
+    let page = Canvas::draw(&painter, (width, height), 1.0, |paper| {
+        paper.fill(Rect::new(0.0, 0.0, 420.0, 60.0), 0.0, CARD)?;
+        let style = Style {
+            size: 18.0,
+            bold: false,
+            color: INK,
+            language: "en",
+        };
+        let text = "She keeps her savings in a small bank.";
+        paper.write(&painter.block(text, style, 400.0)?, 40.0, 16.0)
+    });
+    let sheet = Layer::new().unwrap();
+    let place = (x - width / 2, y - height / 2);
+    sheet.show(&page.unwrap(), place).unwrap();
+    let page = windows()[0].0;
+    unsafe { SetWindowDisplayAffinity(page, WDA_NONE).unwrap() };
+
+    let only = |key: VIRTUAL_KEY| Shortcut {
+        ctrl: false,
+        alt: false,
+        shift: false,
+        key: key.0,
+    };
+    let settings = Settings {
+        language: "zh-TW".to_owned().into(),
+        word: only(VK_F24),
+        passage: only(VK_F23),
+    };
+    let desk = Desk::start(settings, |_| ()).unwrap();
+    let tools = Arc::new(Tools::load(&default_folder().unwrap()).unwrap());
+    tools.translator.start().unwrap();
+    desk.send(Event::Tools(tools));
+
+    let count = windows().len();
+    hold(VK_F24, 400);
+    until("the word", || windows().len() == count + 2);
+    // Windows can report the keys again and again while they are held.
+    let start = Instant::now();
+    let mut gone = 0;
+    while start.elapsed() < Duration::from_secs(2) {
+        key(VK_F24, true);
+        desk.send(Event::Word);
+        wait(33);
+        gone += (windows().len() != count + 2) as i32;
+    }
+    key(VK_F24, false);
+    until("everything is gone", || windows().len() == count);
+    assert_eq!(gone, 0, "the card was not there all the time");
+    // It works again right after that.
+    hold(VK_F24, 400);
+    until("the word again", || windows().len() == count + 2);
+    key(VK_F24, false);
+    until("everything is gone", || windows().len() == count);
+}
+
 #[test]
 #[ignore = "takes over the mouse and the keyboard"]
 fn words_and_passages_on_the_real_screen() {
     use_real_dots();
-    let _tidy = Tidy(mouse());
+    let _tidy = Tidy(Some(mouse()));
     let painter = Painter::new().unwrap();
     // The page covers the whole screen, so that nothing else is read.
     let all = Screen::at((0, 0)).area;

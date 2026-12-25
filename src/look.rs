@@ -6,7 +6,6 @@ use crate::desk::{Event, Mailbox};
 use crate::lang::Language;
 use crate::picture::Area;
 use crate::screen::{self, Screen};
-use crate::shortcut::Shortcut;
 use crate::sight::Sight;
 use crate::tools::Tools;
 use crate::translator::{Stop, Translator};
@@ -26,7 +25,6 @@ const AGAIN: Duration = Duration::from_millis(300);
 const SHORT: usize = 80;
 
 pub struct Look {
-    pub shortcut: Shortcut,
     pub language: Language,
     pub tools: Arc<Tools>,
     pub mailbox: Mailbox,
@@ -107,19 +105,8 @@ pub fn find(tools: &Tools, sight: &Sight, point: (i32, i32), scale: f32) -> Resu
 }
 
 impl Look {
-    /// Works in the background, and sends an event when the keys are not held any more.
-    pub fn start(self) {
-        let over = Arc::new(Stop::default());
-        let (shortcut, mailbox, session) = (self.shortcut, self.mailbox.clone(), self.session);
-        let release = over.clone();
-        // On its own, so that everything disappears at once, even in the middle of reading.
-        std::thread::spawn(move || {
-            while shortcut.is_held() {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            release.stop();
-            mailbox.send(Event::Done(session));
-        });
+    /// Works in the background, until it is stopped.
+    pub fn start(self, over: Arc<Stop>) {
         std::thread::spawn(move || {
             let mut answer = Arc::new(Stop::default());
             if let Err(error) = self.run(&over, &mut answer) {
