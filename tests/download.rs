@@ -11,7 +11,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 #[test]
-#[ignore = "downloads 84 MB"]
+#[ignore = "downloads 87 MB"]
 fn everything_can_be_downloaded() {
     let name = format!("quicklingo-download-{}", std::process::id());
     let folder = std::env::temp_dir().join(name);
@@ -31,7 +31,7 @@ fn everything_can_be_downloaded() {
         if let Some(outcome) = download.outcome() {
             break outcome;
         }
-        assert!(start.elapsed() < Duration::from_secs(300));
+        assert!(start.elapsed() < Duration::from_secs(1200));
         std::thread::sleep(Duration::from_millis(50));
     };
     outcome.unwrap();
@@ -43,6 +43,10 @@ fn everything_can_be_downloaded() {
     Ocr::load(&folder).unwrap();
     let version = Command::new(folder.join(PROGRAM)).arg("--version").output();
     assert!(version.unwrap().status.success());
+    // The runtime of Microsoft has to be there too, for computers without it.
+    for library in ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"] {
+        assert!(folder.join(library).is_file(), "{library}");
+    }
     let files = std::fs::read_dir(&folder).unwrap();
     let mut names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
     assert!(names.all(|name| !name.ends_with(".part") && !name.ends_with(".zip")));

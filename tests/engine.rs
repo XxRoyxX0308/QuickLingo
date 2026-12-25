@@ -12,7 +12,7 @@ use quicklingo::pick::{Piece, read};
 use quicklingo::picture::{Area, Picture};
 use quicklingo::sight::Sight;
 use quicklingo::tools::{Tools, default_folder};
-use quicklingo::translator::Stop;
+use quicklingo::translator::{PROGRAM, Stop, Translator};
 use std::sync::LazyLock;
 use std::time::Instant;
 
@@ -50,6 +50,22 @@ fn moving_on_to_the_next_word_is_fast() {
             .unwrap();
     }
     assert!(slowest.as_millis() < 1000, "{slowest:?}");
+}
+
+/// Windows shows a message of its own for this, and the program waits until it is closed. That must
+/// not happen.
+#[test]
+#[ignore = "needs the download"]
+fn a_missing_library_is_explained() {
+    let folder = std::env::temp_dir().join(format!("quicklingo-library-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let program = default_folder().unwrap().join(PROGRAM);
+    std::fs::copy(program, folder.join(PROGRAM)).unwrap();
+    let start = Instant::now();
+    let error = Translator::new(folder.clone()).start().unwrap_err();
+    assert!(error.contains("missing"), "{error}");
+    assert!(start.elapsed().as_secs() < 10);
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 /// Text at a place, with a size and the width at which lines are broken.

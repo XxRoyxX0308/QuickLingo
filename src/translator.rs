@@ -16,6 +16,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetErrorMode};
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -28,8 +29,8 @@ const REST_AFTER: u64 = 900;
 /// Answers that are kept, for words that are looked at again.
 const KEPT: usize = 200;
 
-const NO_RUNTIME: &str = "The translator needs the Visual C++ runtime of Microsoft. Install it \
-                          from aka.ms/vs/17/release/vc_redist.x64.exe, and try again.";
+const INCOMPLETE: &str = "A file of the translator is missing. Delete the folder QuickLingo in \
+                          %LOCALAPPDATA%, and start QuickLingo again to download it.";
 
 /// Tells a running question that nobody needs the answer any more.
 #[derive(Default)]
@@ -272,6 +273,9 @@ impl Server {
         let seed = std::hash::RandomState::new();
         let key = std::hash::BuildHasher::hash_one(&seed, port);
         let key = format!("{key:016x}");
+        // The program inherits this. Otherwise Windows opens a window of its own if a library is
+        // missing, and the program waits until someone closes it.
+        unsafe { SetErrorMode(SEM_FAILCRITICALERRORS) };
         let process = Command::new(folder.join(PROGRAM))
             .current_dir(folder)
             .args(["--model", MODEL, "--host", "127.0.0.1"])
@@ -307,7 +311,7 @@ impl Server {
             if let Ok(Some(status)) = server.process.try_wait() {
                 // The code for "a library is missing".
                 if status.code() == Some(0xC000_0135_u32 as i32) {
-                    return Err(NO_RUNTIME.to_owned());
+                    return Err(INCOMPLETE.to_owned());
                 }
                 return Err(failed(&status));
             }

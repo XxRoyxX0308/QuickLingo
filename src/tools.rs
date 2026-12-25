@@ -67,6 +67,19 @@ const ITEMS: &[Item] = &[
         contents: None,
     },
     Item {
+        url: "https://download.visualstudio.microsoft.com/download/pr/\
+              aad09a18-fd5d-45d3-91e5-9fc87e932d9f/\
+              40d09d7e3ee369b84c7fb47cb76e773c54f2614e24d72fbcbf38a3821f67f86b/\
+              Microsoft.VC.14.52.CRT.Redist.X64.base.vsix",
+        file: "runtime.zip",
+        size: 3_380_682,
+        sha256: "40d09d7e3ee369b84c7fb47cb76e773c54f2614e24d72fbcbf38a3821f67f86b",
+        contents: Some(Contents {
+            is_wanted: |file| RUNTIME.contains(&file),
+            last: RUNTIME[2],
+        }),
+    },
+    Item {
         url: "https://github.com/ggml-org/llama.cpp/releases/download/b13708/\
               llama-b13708-bin-win-vulkan-x64.zip",
         file: "llama.zip",
@@ -86,6 +99,9 @@ const ITEMS: &[Item] = &[
         contents: None,
     },
 ];
+
+/// The Visual C++ runtime of Microsoft. The program needs it, and not every computer has it.
+const RUNTIME: [&str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
 
 /// The archive has many programs. Only one of them is used, with its libraries.
 fn is_needed(file: &str) -> bool {

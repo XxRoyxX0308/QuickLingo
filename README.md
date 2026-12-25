@@ -49,10 +49,6 @@ recommended. It works without one, but then every answer takes a while. While no
 QuickLingo for 15 minutes, it gives the memory back, and the next answer takes a few
 seconds longer.
 
-If it says that something is missing, install the
-[Visual C++ runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) of Microsoft. Most
-computers have it already.
-
 ## Good to know
 
 - It reads English, Chinese, Japanese, Korean, Russian and other languages with Cyrillic
@@ -129,7 +125,8 @@ are run by [RTen](https://crates.io/crates/rten). It is translated by
 QuickLingo is free to use, change and share under the [MIT license](LICENSE).
 
 The lists of letters in `assets` come from PP-OCR, which is under the Apache 2.0 license.
-So are PP-OCR and Hy-MT3 themselves. llama.cpp is under the MIT license.
+So are PP-OCR and Hy-MT3 themselves. llama.cpp is under the MIT license. The Visual C++
+runtime, which llama.cpp needs, comes from Microsoft.
 
 `QuickLingo.exe` also contains software, data and fonts made by others. Their licenses are
 in `THIRD-PARTY-LICENSES.txt`, next to the program in every

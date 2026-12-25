@@ -34,6 +34,9 @@ impl Item {
     }
 }
 
+/// Bytes that are loaded without asking first.
+const LITTLE: u64 = 50_000_000;
+
 /// Files that are kept together in one folder.
 #[derive(Clone)]
 pub struct Kit {
@@ -72,15 +75,31 @@ impl Drop for Download {
 
 impl Kit {
     pub fn is_installed(&self) -> bool {
-        let is_there = |item: &Item| self.folder.join(item.result()).is_file();
-        self.items.iter().all(is_there)
+        self.missing() == 0
+    }
+
+    /// Whether at most a few small files are missing, such as after an update of QuickLingo.
+    pub fn is_nearly_installed(&self) -> bool {
+        self.missing() < LITTLE
+    }
+
+    /// Bytes that are still to be downloaded.
+    fn missing(&self) -> u64 {
+        let is_missing = |item: &&Item| !self.folder.join(item.result()).is_file();
+        let missing = self.items.iter().filter(is_missing);
+        missing.map(|item| item.size).sum()
     }
 
     pub fn megabytes(&self) -> u64 {
         self.items.iter().map(|item| item.size).sum::<u64>() / 1_000_000
     }
 
-    /// Loads everything that is missing, one file after the other.
+    /// Loads what is missing, and waits for it.
+    pub fn complete(&self) -> Result<()> {
+        self.install(&Shared::default())
+    }
+
+    /// Loads everything that is missing in the background, one file after the other.
     pub fn download(&self) -> Download {
         let shared = Arc::<Shared>::default();
         let (kit, own) = (self.clone(), shared.clone());
@@ -238,6 +257,35 @@ mod tests {
         sha256: "0000",
         contents: None,
     };
+
+    #[test]
+    fn an_update_only_misses_a_little() {
+        const ITEMS: &[Item] = &[
+            Item {
+                file: "new.dll",
+                size: 3_000_000,
+                ..DAMAGED
+            },
+            Item {
+                size: 5_000_000_000,
+                ..DAMAGED
+            },
+        ];
+        let folder = std::env::temp_dir().join(format!("quicklingo-update-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let kit = Kit {
+            folder: folder.clone(),
+            items: ITEMS,
+        };
+        assert!(!kit.is_nearly_installed());
+        std::fs::write(folder.join("model.bin"), "").unwrap();
+        assert!(kit.is_nearly_installed() && !kit.is_installed());
+        std::fs::write(folder.join("new.dll"), "").unwrap();
+        assert!(kit.is_installed());
+        // Then there is nothing left to do.
+        kit.complete().unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn damaged_downloads_are_thrown_away() {

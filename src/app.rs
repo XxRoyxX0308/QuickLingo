@@ -88,7 +88,7 @@ impl QuickLingo {
             starts_with_windows: live && system::starts_with_windows(),
             kit,
         };
-        if app.kit.is_installed() {
+        if app.kit.is_nearly_installed() {
             app.load();
         }
         Ok(app)
@@ -114,7 +114,7 @@ impl QuickLingo {
         let _ = self.window.set(ctx.clone());
     }
 
-    /// Loads the tools in the background.
+    /// Loads the tools in the background, and first the little that an update may need.
     fn load(&mut self) {
         let Some(desk) = &self.desk else {
             self.stage = Stage::Ready;
@@ -122,11 +122,12 @@ impl QuickLingo {
         };
         let (done, wait) = channel();
         self.stage = Stage::Loading(wait);
-        let (mailbox, folder) = (desk.mailbox(), self.kit.folder.clone());
+        let (mailbox, kit) = (desk.mailbox(), self.kit.clone());
         let window = self.window.clone();
         std::thread::spawn(move || {
             let load = || {
-                let tools = Arc::new(Tools::load(&folder)?);
+                kit.complete()?;
+                let tools = Arc::new(Tools::load(&kit.folder)?);
                 // From here on, translations only have to wait for the translator.
                 mailbox.send(Event::Tools(tools.clone()));
                 tools.translator.start()
