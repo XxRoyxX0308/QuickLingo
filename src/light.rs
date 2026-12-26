@@ -337,6 +337,23 @@ pub fn text(text: &str, context: &str, language: Language) -> Option<String> {
     })
 }
 
+/// What to do with the examples. Without this, a guess is often the translation of everything.
+fn order(language: Language) -> String {
+    match language.code() {
+        "zh-TW" => "每句話裡都有一個用 ** 標出的詞。只用繁體中文回答這個詞在句中的意思，\
+                    不要翻譯整句話。"
+            .to_owned(),
+        "zh-CN" => {
+            "每句话里都有一个用 ** 标出的词。只回答这个词在句中的意思，不要翻译整句话。".to_owned()
+        }
+        _ => format!(
+            "One word in each sentence is marked with **. Say in {} what only this word means \
+             there. Do not translate the whole sentence.",
+            language.for_model()
+        ),
+    }
+}
+
 /// The question for a word: examples with their answers, one after the other, and the real one at
 /// the end. The answer is over as soon as a bracket comes. Without the translation of the sentence
 /// it is only a good guess, but that comes sooner.
@@ -367,7 +384,45 @@ pub fn word(
         });
     }
     talk.push(ask(sentence, word, &with(translation.unwrap_or_default())));
+    if translation.is_none() {
+        talk[0] = format!("{}\n\n{}", order(language), talk[0]);
+    }
     talk
+}
+
+/// Whether the translation of a short text has the context in it, too. That happens now and then.
+pub fn has_context(answer: &str, text: &str) -> bool {
+    let has_title = answer.starts_with(['[', '【']) || answer.contains('\n');
+    has_title || is_too_long(answer, text, text)
+}
+
+/// Only the meaning, for answers such as `**bank**` or `"bank" = shore`.
+pub fn tidy(answer: &str) -> String {
+    let meaning = answer.rsplit(" = ").next().unwrap_or_default();
+    let meaning = meaning.replace("**", "");
+    meaning.trim_matches(['`', '"', ' ']).to_owned()
+}
+
+/// Whether an answer has to be wrong, since it is too long for the meaning of a word. Sometimes
+/// the model translates everything around the word, too, or explains the grammar.
+pub fn is_too_long(answer: &str, sentence: &str, word: &str) -> bool {
+    // Such letters say more than Latin ones.
+    let is_chinese = |c: char| ('\u{3400}'..='\u{9FFF}').contains(&c);
+    let is_korean = |c: char| ('\u{AC00}'..='\u{D7AF}').contains(&c);
+    let weight = |c: char| {
+        if is_chinese(c) {
+            3
+        } else {
+            1 + usize::from(is_korean(c))
+        }
+    };
+    let length = |text: &str| text.chars().map(weight).sum::<usize>();
+    let usual = if answer.contains(is_chinese) {
+        (length(sentence) / 2).clamp(15, 36)
+    } else {
+        36
+    };
+    length(answer) > usual.max(length(word) * 3 / 2)
 }
 
 #[cfg(test)]
@@ -382,9 +437,61 @@ mod tests {
             assert_eq!(talk[6], "It is **red**.\n= ...\n\n\"red\" =");
             let talk = word("It is red.", 6..9, None, language);
             assert_eq!(talk[6], "It is **red**.\n\n\"red\" =");
+            assert!(talk[0].contains(" **") && talk[0].contains("\n\n"));
+            let (_, answers) = ANSWERS.iter().find(|(c, _)| *c == language.code()).unwrap();
+            for ((sentence, word, _), (_, meaning)) in
+                sentences(language.code()).iter().zip(answers)
+            {
+                assert!(!is_too_long(meaning, sentence, word), "{meaning}");
+            }
         }
         for (sentence, word, _) in [BEANS, BACK, SALADES, DAUMEN, ABRE] {
             assert!(sentence.contains(word));
         }
+    }
+
+    #[test]
+    fn answers_about_the_whole_sentence_are_found() {
+        let sentence = "senators voted 61 to 38 early Thursday to approve a $480 billion package";
+        let is_wrong = |answer: &str, word: &str| is_too_long(answer, sentence, word);
+        assert!(is_wrong(
+            "參議員們在週四早些時候以61票對38票投票",
+            "senators"
+        ));
+        assert!(is_wrong("在這句話中，\"to\" 是介詞，表示目的", "to"));
+        assert!(!is_wrong("參議員", "senators"));
+        assert!(!is_wrong("忙得連貓的手都想借", "猫"));
+        assert!(is_too_long(
+            "這個網格是如何運作的",
+            "How the grid works",
+            "the"
+        ));
+        // Long words can have long meanings.
+        let word = "Donaudampfschifffahrtsgesellschaft";
+        assert!(!is_too_long("多瑙河蒸汽船航運公司", word, word));
+    }
+
+    #[test]
+    fn translations_with_the_context_are_found() {
+        assert!(has_context("[Quelltext] Kopieren", "Copy"));
+        assert!(has_context("Startseite\nSuchen\nKopieren", "Copy"));
+        assert!(has_context(
+            "主頁、搜尋、重做、書籤、轉寄、技能、登出",
+            "Log out"
+        ));
+        assert!(!has_context("登出", "Log out"));
+        assert!(!has_context(
+            "Alle Benachrichtigungen ausschalten",
+            "Mute notifications"
+        ));
+    }
+
+    #[test]
+    fn only_the_meaning_is_kept() {
+        assert_eq!(tidy("**現行**分支"), "現行分支");
+        assert_eq!(tidy("`str` = 字串"), "字串");
+        assert_eq!(tidy(" `None`"), "None");
+        assert_eq!(tidy("shore, bank"), "shore, bank");
+        assert_eq!(tidy(""), "");
     }
 }

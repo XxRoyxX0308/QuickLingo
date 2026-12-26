@@ -101,8 +101,8 @@ impl Translator {
             match self.model {
                 Model::Best => self.explain(&text, 4..9, "", language, &stop, |_| ())?,
                 Model::Light => {
-                    self.find(&text, 4..9, None, language, &stop, |_| ())?;
-                    self.find(&text, 4..9, Some(&translation), language, &stop, |_| ())?
+                    self.find(&text, 4..9, None, language, &stop)?;
+                    self.find(&text, 4..9, Some(&translation), language, &stop)?
                 }
             };
         }
@@ -183,7 +183,7 @@ impl Translator {
     }
 
     /// The same for the light model. It is better at this if it gets the translation of the
-    /// sentence, but that has to be made first.
+    /// sentence, but that has to be made first. Nothing comes back if the answer cannot be right.
     pub fn find(
         &self,
         sentence: &str,
@@ -191,11 +191,13 @@ impl Translator {
         translation: Option<&str>,
         language: Language,
         stop: &Stop,
-        on_text: impl FnMut(&str),
     ) -> Result<String> {
-        let talk = light::word(sentence, word, translation, language);
+        let talk = light::word(sentence, word.clone(), translation, language);
         let place = translation.map_or(EXPLAIN, |_| CHECK);
-        self.ask(place, &talk, 48, stop, on_text)
+        // Only wrong answers are longer than this. They would take time for nothing.
+        let answer = light::tidy(&self.ask(place, &talk, 28, stop, |_| ())?);
+        let is_wrong = light::is_too_long(&answer, sentence, &sentence[word]);
+        Ok(if is_wrong { String::new() } else { answer })
     }
 
     /// Translates a passage. `context` is text around it, or empty.
@@ -205,12 +207,26 @@ impl Translator {
         context: &str,
         language: Language,
         stop: &Stop,
-        on_text: impl FnMut(&str),
+        mut on_text: impl FnMut(&str),
     ) -> Result<String> {
+        let mut question = self.question(text, context, language);
+        if self.model == Model::Light && !context.is_empty() {
+            let answer = self.ask(TRANSLATE, &[question], 64, stop, |_| ())?;
+            if !light::has_context(&answer, text) {
+                on_text(&answer);
+                return Ok(answer);
+            }
+            question = self.question(text, "", language);
+        }
+        self.ask(TRANSLATE, &[question], 1500, stop, on_text)
+    }
+
+    /// How to ask for a translation.
+    fn question(&self, text: &str, context: &str, language: Language) -> String {
         let own = (self.model == Model::Light).then(|| light::text(text, context, language));
         let language = language.for_model();
         // The words that the models have been trained with.
-        let question = if let Some(question) = own.flatten() {
+        if let Some(question) = own.flatten() {
             question
         } else if context.is_empty() {
             format!(
@@ -224,8 +240,7 @@ impl Translator {
                  output the translated result without any additional explanation.\n\n\
                  [Source Text]\n{text}"
             )
-        };
-        self.ask(TRANSLATE, &[question], 1500, stop, on_text)
+        }
     }
 
     /// The last text of the talk is the question. If there are others before it, they are examples:

@@ -4,6 +4,7 @@ use crate::Result;
 use crate::bubble::Card;
 use crate::desk::{Event, Mailbox};
 use crate::lang::Language;
+use crate::light;
 use crate::model::Model;
 use crate::picture::Area;
 use crate::screen::{self, Screen};
@@ -269,9 +270,10 @@ impl Look {
             // Usually right already. The translation below tells whether it is.
             card.guess = true;
             let spot = found.spot.clone();
-            translator.find(&found.part, spot, None, language, stop, |meaning| {
-                on_meaning(card, meaning)
-            })?;
+            let guess = translator.find(&found.part, spot, None, language, stop)?;
+            if !guess.is_empty() {
+                on_meaning(card, &guess);
+            }
         }
         if stop.is_stopped() {
             return Ok(());
@@ -283,15 +285,21 @@ impl Look {
                 on_meaning(card, text);
             } else {
                 card.sentence = text.to_owned();
+                card.note.clear();
                 say(card);
             }
         })?;
         if card.guess && !stop.is_stopped() && card.meaning_below().is_none() {
             let (spot, below) = (found.spot.clone(), card.sentence.clone());
-            let better =
-                translator.find(&found.part, spot, Some(&below), language, stop, |_| ())?;
+            let better = translator.find(&found.part, spot, Some(&below), language, stop)?;
             if !better.is_empty() {
                 card.meaning = better;
+            } else if card.meaning.is_empty() {
+                // At least what it means in general.
+                let usual = translator.translate(&found.word, "", language, stop, |_| ())?;
+                if !light::is_too_long(&usual, &found.part, &found.word) {
+                    card.meaning = usual;
+                }
             }
         }
         card.guess = false;

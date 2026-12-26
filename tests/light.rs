@@ -26,7 +26,7 @@ fn look(sentence: &str, word: &str, language: Language) -> (String, String, Stri
     let place = place..place + word.len();
     let find = |translation: Option<&str>| {
         let place = place.clone();
-        TRANSLATOR.find(sentence, place, translation, language, &stop, |_| ())
+        TRANSLATOR.find(sentence, place, translation, language, &stop)
     };
     let guess = find(None).unwrap();
     let first = start.elapsed();
@@ -41,6 +41,49 @@ fn look(sentence: &str, word: &str, language: Language) -> (String, String, Stri
     (guess, translation, meaning)
 }
 
+/// Small words and names are hard. The answer must not be the translation of everything.
+#[test]
+#[ignore = "needs the light model"]
+fn only_the_word_is_explained() {
+    let sentences = [
+        "senators voted 61 to 38 early Thursday to approve a $480 billion package",
+        "failed to push some refs to 'github.com:acme/app.git'",
+        "this is a dirty hack",
+        "Je n'arrive pas à croire qu'il ait posé un lapin à tout le monde",
+    ];
+    for sentence in sentences {
+        for word in sentence.split(' ') {
+            let (guess, _, meaning) = look(sentence, word, "zh-TW".to_owned().into());
+            for answer in [guess, meaning] {
+                let count = answer.chars().filter(|c| !c.is_ascii()).count();
+                assert!(count <= 12, "{word}: {answer}");
+            }
+        }
+    }
+}
+
+/// Other text on the screen helps with short texts, but only they are to be translated.
+#[test]
+#[ignore = "needs the light model"]
+fn the_context_is_not_translated() {
+    let labels = ["Logout", "Compose", "Filter", "Archive", "Bold", "Map"];
+    let context = "Home\nSearch\nRedo\nBookmarks\nForward\nSkills";
+    for code in ["de", "ja", "zh-TW"] {
+        for label in labels {
+            let (language, stop) = (code.to_owned().into(), Stop::default());
+            let context = format!("{context}\n{label}");
+            let mut shown = Vec::new();
+            let answer = TRANSLATOR.translate(label, &context, language, &stop, |text| {
+                shown.push(text.to_owned())
+            });
+            println!("{label} = {}", answer.unwrap());
+            for text in shown {
+                assert!(text.len() < 40 && !text.contains(['\n', '[']), "{text}");
+            }
+        }
+    }
+}
+
 /// The mouse passes many words on its way to the one that matters.
 #[test]
 #[ignore = "needs the light model"]
@@ -50,7 +93,7 @@ fn words_on_the_way_are_left_out() {
     let find = |word: &str, stop: &Stop| {
         let place = sentence.find(word).unwrap();
         let place = place..place + word.len();
-        TRANSLATOR.find(sentence, place, None, language, stop, |_| ())
+        TRANSLATOR.find(sentence, place, None, language, stop)
     };
     let (first, passed) = (Stop::default(), Stop::default());
     std::thread::scope(|scope| {
