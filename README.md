@@ -29,8 +29,13 @@ it again.
 
 A word is translated with the text around it. "Bank" is something else beside a river than
 in a letter about money. If it belongs to an idiom, you get the meaning of the whole
-idiom, even if its parts are not next to each other. Below that stands the translation of
-the sentence.
+idiom, even if its parts are not next to each other.
+
+Below that stands the translation of the words around it, with the meaning marked in
+yellow. To read the whole text, translate it as a passage.
+
+The light translator shows its first guess in gray. The meaning turns black when it is
+checked, which can take a few seconds on a slow computer.
 
 ### Passages
 

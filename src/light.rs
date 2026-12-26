@@ -338,18 +338,20 @@ pub fn text(text: &str, context: &str, language: Language) -> Option<String> {
 }
 
 /// The question for a word: examples with their answers, one after the other, and the real one at
-/// the end. The answer is over as soon as a bracket comes.
+/// the end. The answer is over as soon as a bracket comes. Without the translation of the sentence
+/// it is only a good guess, but that comes sooner.
 pub fn word(
     sentence: &str,
     word: Range<usize>,
-    translation: &str,
+    translation: Option<&str>,
     language: Language,
 ) -> Vec<String> {
     let ask = |sentence: &str, word: Range<usize>, translation: &str| {
         let (before, after) = (&sentence[..word.start], &sentence[word.end..]);
         let word = &sentence[word];
-        format!("{before}**{word}**{after}\n= {translation}\n\n\"{word}\" =")
+        format!("{before}**{word}**{after}\n{translation}\n\"{word}\" =")
     };
+    let with = |text: &str| translation.map_or(String::new(), |_| format!("= {text}\n"));
     let mut talk = Vec::new();
     let answers = ANSWERS.iter().find(|(code, _)| *code == language.code());
     let answers = answers.map(|(_, answers)| answers).into_iter().flatten();
@@ -357,14 +359,14 @@ pub fn word(
         sentences(language.code()).into_iter().zip(answers)
     {
         let start = example.find(word).unwrap_or(0);
-        talk.push(ask(example, start..start + word.len(), translation));
+        talk.push(ask(example, start..start + word.len(), &with(translation)));
         talk.push(if idiom.is_empty() {
             (*meaning).to_owned()
         } else {
             format!("{meaning} ({idiom})")
         });
     }
-    talk.push(ask(sentence, word, translation));
+    talk.push(ask(sentence, word, &with(translation.unwrap_or_default())));
     talk
 }
 
@@ -375,9 +377,11 @@ mod tests {
     #[test]
     fn there_are_examples_for_all_languages() {
         for language in Language::all() {
-            let talk = word("It is red.", 6..9, "...", language);
+            let talk = word("It is red.", 6..9, Some("..."), language);
             assert_eq!(talk.len(), 7, "{}", language.name());
             assert_eq!(talk[6], "It is **red**.\n= ...\n\n\"red\" =");
+            let talk = word("It is red.", 6..9, None, language);
+            assert_eq!(talk[6], "It is **red**.\n\n\"red\" =");
         }
         for (sentence, word, _) in [BEANS, BACK, SALADES, DAUMEN, ABRE] {
             assert!(sentence.contains(word));

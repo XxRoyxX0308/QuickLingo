@@ -8,7 +8,8 @@ use quicklingo::model::Model;
 use quicklingo::tools::default_folder;
 use quicklingo::translator::{Stop, Translator};
 use std::sync::LazyLock;
-use std::time::Instant;
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
 
 static TRANSLATOR: LazyLock<Translator> = LazyLock::new(|| {
     let translator = Translator::new(default_folder().unwrap(), Model::Light);
@@ -18,21 +19,58 @@ static TRANSLATOR: LazyLock<Translator> = LazyLock::new(|| {
     translator
 });
 
-/// The translation of a sentence, and what a word in it means.
-fn look(sentence: &str, word: &str, language: Language) -> (String, String) {
+/// The translation of a sentence, and what a word in it means: at first, and with the translation.
+fn look(sentence: &str, word: &str, language: Language) -> (String, String, String) {
     let (start, stop) = (Instant::now(), Stop::default());
-    let translation = TRANSLATOR.translate(sentence, "", language, &stop, |_| ());
-    let translation = translation.unwrap();
     let place = sentence.find(word).unwrap();
     let place = place..place + word.len();
-    let meaning = TRANSLATOR.find(sentence, place, &translation, language, &stop, |_| ());
-    let meaning = meaning.unwrap();
+    let find = |translation: Option<&str>| {
+        let place = place.clone();
+        TRANSLATOR.find(sentence, place, translation, language, &stop, |_| ())
+    };
+    let guess = find(None).unwrap();
+    let first = start.elapsed();
+    let translation = TRANSLATOR.translate(sentence, "", language, &stop, |_| ());
+    let translation = translation.unwrap();
+    let meaning = find(Some(&translation)).unwrap();
     println!(
-        "{}: {word} = {meaning}, {translation}, after {:?}",
+        "{}: {word} = {guess} after {first:?}, {meaning} after {:?}, {translation}",
         language.name(),
         start.elapsed()
     );
-    (translation, meaning)
+    (guess, translation, meaning)
+}
+
+/// The mouse passes many words on its way to the one that matters.
+#[test]
+#[ignore = "needs the light model"]
+fn words_on_the_way_are_left_out() {
+    let language: Language = "zh-TW".to_owned().into();
+    let sentence = "The farmers walked down to the bank of the river";
+    let find = |word: &str, stop: &Stop| {
+        let place = sentence.find(word).unwrap();
+        let place = place..place + word.len();
+        TRANSLATOR.find(sentence, place, None, language, stop, |_| ())
+    };
+    let (first, passed) = (Stop::default(), Stop::default());
+    std::thread::scope(|scope| {
+        let (begun, wait) = channel();
+        let (find, first, passed) = (&find, &first, &passed);
+        scope.spawn(move || {
+            let text = format!("{sentence}. ").repeat(9);
+            TRANSLATOR.translate(&text, "", language, first, |_| begun.send(()).unwrap_or(()))
+        });
+        wait.recv().unwrap();
+        let words = ["farmers", "walked", "down"];
+        let words = words.map(|word| scope.spawn(move || find(word, passed)));
+        std::thread::sleep(Duration::from_millis(50));
+        passed.stop();
+        first.stop();
+        assert!(find("bank", &Stop::default()).unwrap().contains('岸'));
+        for word in words {
+            assert_eq!(word.join().unwrap().unwrap(), "");
+        }
+    });
 }
 
 #[test]
@@ -54,14 +92,17 @@ fn words_are_found_in_the_translation() {
     ];
     let language = "zh-TW".to_owned().into();
     let is_right = |(sentence, word, right): &(&str, &str, &str)| {
-        let (_, meaning) = look(sentence, word, language);
-        // One line, without the idiom behind it.
-        assert!(!meaning.contains(['\n', '(', '（', '*']), "{meaning}");
-        right.split('|').any(|right| meaning.contains(right))
+        let (guess, _, meaning) = look(sentence, word, language);
+        [guess, meaning].map(|meaning| {
+            // One line, without the idiom behind it.
+            assert!(!meaning.contains(['\n', '(', '（', '*']), "{meaning}");
+            right.split('|').any(|right| meaning.contains(right))
+        })
     };
-    let count = words.iter().filter(|word| is_right(word)).count();
+    let right: Vec<[bool; 2]> = words.iter().map(is_right).collect();
+    let count = |i: usize| right.iter().filter(|right| right[i]).count();
     // It is a small model, so not every answer has to be right.
-    assert!(count >= 7, "only {count} are right");
+    assert!(count(0) >= 5 && count(1) >= 7, "{right:?}");
 }
 
 #[test]
@@ -87,8 +128,8 @@ fn answers_come_in_the_right_language() {
             _ => c < '\u{250}' || ('\u{1E00}'..='\u{1EFF}').contains(&c),
         };
         for (sentence, word) in texts {
-            let (translation, meaning) = look(sentence, word, language);
-            for text in [&translation, &meaning] {
+            let (guess, translation, meaning) = look(sentence, word, language);
+            for text in [&guess, &translation, &meaning] {
                 let letters = text.chars().filter(|c| c.is_alphabetic()).count();
                 let own = text.chars().filter(|c| c.is_alphabetic() && is_own(*c));
                 assert!(own.count() * 10 >= letters * 8, "{text}");

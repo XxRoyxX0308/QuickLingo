@@ -27,6 +27,18 @@ fn cards_grow_with_their_text() {
     let sentence = draw("card-sentence", &card, 1.0);
     assert!(waiting.0 < word.0 && waiting.1 == word.1);
     assert!(sentence.1 > word.1);
+    // While the meaning is checked it is gray, and then it is marked in the sentence.
+    card.meaning = "擱置".to_owned();
+    card.guess = true;
+    draw("card-guess", &card, 1.0);
+    card.guess = false;
+    draw("card-marked", &card, 1.0);
+    // More than two lines are never shown.
+    let short = card.sentence.clone();
+    card.sentence = short.repeat(5);
+    let long = draw("card-long", &card, 1.0);
+    assert!(long.1 <= sentence.1);
+    card.sentence = short;
     let dense = draw("card-dense", &card, 2.0);
     assert_eq!(dense, (sentence.0 * 2, sentence.1 * 2));
 }

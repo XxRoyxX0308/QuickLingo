@@ -2,8 +2,10 @@
 
 use crate::layer::Layer;
 use crate::paint::*;
+use crate::passage::is_dense;
 use crate::picture::Area;
 use crate::screen::Screen;
+use std::ops::Range;
 use windows::core::Result;
 
 /// What the card says.
@@ -13,7 +15,9 @@ pub struct Card {
     pub word: String,
     /// What the word means here, or the translation of the passage.
     pub meaning: String,
-    /// The translation of the sentence that the word is in.
+    /// Whether the meaning is still being checked.
+    pub guess: bool,
+    /// The translation of the part of the sentence that the word is in.
     pub sentence: String,
     /// A small line at the end, such as which keys work.
     pub note: String,
@@ -24,6 +28,8 @@ pub struct Card {
 /// Lengths on a normal screen.
 const WIDEST_WORD: f32 = 380.0;
 const WIDEST_PASSAGE: f32 = 560.0;
+/// More lines of a sentence are too much to read in passing.
+const LINES: usize = 2;
 const EDGE: f32 = 14.0;
 const CORNER: f32 = 6.0;
 const SHADOW: f32 = 10.0;
@@ -33,6 +39,27 @@ const GAP: f32 = 6.0;
 const POINTER: f32 = 22.0;
 
 impl Card {
+    /// Where the translation of the sentence has the meaning of the word, in bytes.
+    pub fn meaning_below(&self) -> Option<Range<usize>> {
+        let below = self.sentence.to_lowercase();
+        // In a few languages, small letters can have another length.
+        if below.len() != self.sentence.len() {
+            return None;
+        }
+        // There can be several, such as "shore, bank".
+        let meanings = self.meaning.split(['/', ',', ';', '，', '、', '；']);
+        let mut meanings = meanings.map(|text| text.trim().to_lowercase());
+        meanings.find_map(|meaning| {
+            let is_dense_text = meaning.contains(is_dense);
+            let is_long = meaning.chars().count() >= if is_dense_text { 2 } else { 3 };
+            let start = below.find(&meaning).filter(|_| is_long)?;
+            // Not in the middle of another word.
+            let before = below[..start].chars().next_back();
+            let is_new = before.is_none_or(|c| !c.is_alphanumeric() || is_dense(c));
+            is_new.then_some(start..start + meaning.len())
+        })
+    }
+
     /// Draws the card. `language` is the one it is translated to.
     pub fn draw(&self, painter: &Painter, language: &str, scale: f32) -> Result<Canvas> {
         let is_word = !self.word.is_empty();
@@ -55,11 +82,26 @@ impl Card {
         let meaning = if waits { "\u{2026}" } else { &self.meaning };
         let word = block(&self.word, style(14.0, true, INK_SOFT))?;
         let meaning = if is_word {
-            block(meaning, style(21.0, true, INK))?
+            let color = if self.guess { INK_SOFT } else { INK };
+            block(meaning, style(21.0, true, color))?
         } else {
             block(meaning, style(16.0, false, INK))?
         };
-        let sentence = block(&self.sentence, style(14.0, false, INK_SOFT))?;
+        let sentence = if self.sentence.is_empty() {
+            None
+        } else {
+            let style = style(14.0, false, INK_SOFT);
+            Some(painter.short_block(&self.sentence, style, widest, LINES)?)
+        };
+        // The same marker as on the word itself.
+        let marks = match (&sentence, self.meaning_below()) {
+            (Some(block), Some(place)) => {
+                let count = |to: usize| self.sentence[..to].encode_utf16().count() as u32;
+                let place = count(place.start)..count(place.end);
+                block.areas(place).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
         let note = block(&self.note, style(12.0, false, INK_SOFT))?;
 
         // The word stands above the red line of the card, and everything else below it.
@@ -89,6 +131,12 @@ impl Card {
             }
             let mut top = card.top + head + 8.0;
             for (block, space) in &below {
+                if sentence.as_ref().is_some_and(|s| std::ptr::eq(s, *block)) {
+                    for mark in &marks {
+                        let area = mark.shift(left, top + space).grow(1.0);
+                        paper.fill(area, 2.0, MARKER.fade(0.5))?;
+                    }
+                }
                 paper.write(block, left, top + space)?;
                 top += space + block.height;
             }
@@ -172,6 +220,27 @@ impl Bubble {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_meaning_is_found_in_the_sentence() {
+        let find = |meaning: &str, sentence: &str| {
+            let card = Card {
+                meaning: meaning.to_owned(),
+                sentence: sentence.to_owned(),
+                ..Card::default()
+            };
+            card.meaning_below().map(|place| sentence[place].to_owned())
+        };
+        let found = find("推出", "我們的新計畫將在下週向所有客戶推出。");
+        assert_eq!(found.as_deref(), Some("推出"));
+        // One of several is enough, and capital letters do not matter.
+        let found = find("Küste, ufer", "Sie sitzen am Ufer.");
+        assert_eq!(found.as_deref(), Some("Ufer"));
+        // Not in the middle of a word, and not a single letter that can stand for anything.
+        assert_eq!(find("art", "The start was late."), None);
+        assert_eq!(find("去", "他上個月去世了。"), None);
+        assert_eq!(find("", "Nothing."), None);
+    }
 
     #[test]
     fn the_card_covers_nothing_important() {

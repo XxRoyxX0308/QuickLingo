@@ -31,6 +31,13 @@ const LONGEST_START: Duration = Duration::from_secs(600);
 /// Answers that are kept, for words that are looked at again.
 const KEPT: usize = 200;
 
+/// Every kind of question has its own place in the program. It begins with the same words every
+/// time, and there they only have to be read once.
+const TRANSLATE: usize = 0;
+const EXPLAIN: usize = 1;
+const CHECK: usize = 2;
+const PLACES: usize = 3;
+
 const OVER: &str = "The translator is being changed. Try again in a moment.";
 const INCOMPLETE: &str = "A file of the translator is missing. Delete the folder QuickLingo in \
                           %LOCALAPPDATA%, and start QuickLingo again to download it.";
@@ -55,6 +62,9 @@ pub struct Translator {
     /// Set when another one takes its place.
     over: Stop,
     server: Mutex<Option<Server>>,
+    /// Held while a question is asked. So those that nobody needs any more can be left out, and do
+    /// not take time away from the next one.
+    turn: Mutex<()>,
     /// Questions with their answers, oldest first.
     known: Mutex<Vec<(String, String)>>,
     /// When the last question was answered.
@@ -69,6 +79,7 @@ impl Translator {
             model,
             over: Stop::default(),
             server: Mutex::default(),
+            turn: Mutex::default(),
             known: Mutex::default(),
             last: Mutex::default(),
         }
@@ -78,13 +89,21 @@ impl Translator {
     /// after that take many seconds, so this asks some that are like the real ones.
     pub fn start(&self, language: Language) -> Result<()> {
         let stop = Stop::default();
-        for count in [1, 4] {
+        // The light model is for slow computers, where long texts would take too much time.
+        let counts: &[usize] = match self.model {
+            Model::Best => &[1, 4],
+            Model::Light => &[1],
+        };
+        for &count in counts {
             let text = "The river had been rising for three days when they walked to the bank. ";
             let text = text.repeat(count);
             let translation = self.translate(&text, "", language, &stop, |_| ())?;
             match self.model {
                 Model::Best => self.explain(&text, 4..9, "", language, &stop, |_| ())?,
-                Model::Light => self.find(&text, 4..9, &translation, language, &stop, |_| ())?,
+                Model::Light => {
+                    self.find(&text, 4..9, None, language, &stop, |_| ())?;
+                    self.find(&text, 4..9, Some(&translation), language, &stop, |_| ())?
+                }
             };
         }
         Ok(())
@@ -127,8 +146,8 @@ impl Translator {
         Ok(server.insert(new).address.clone())
     }
 
-    /// What a word means where it stands, for the best model. `text` is everything around it, `word` the bytes of the
-    /// word in there, and `nearby` other text on the screen, or empty.
+    /// What a word means where it stands, for the best model. `text` is everything around it,
+    /// `word` the bytes of the word in there, and `nearby` other text on the screen, or empty.
     pub fn explain(
         &self,
         text: &str,
@@ -158,22 +177,25 @@ impl Translator {
             let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
             lines.collect::<Vec<_>>().join(" / ")
         };
-        self.ask(&[question], 48, stop, |text| on_text(&one_line(text)))
+        let on_text = |text: &str| on_text(&one_line(text));
+        self.ask(EXPLAIN, &[question], 48, stop, on_text)
             .map(|text| one_line(&text))
     }
 
-    /// The same for the light model, which first has to translate the sentence.
+    /// The same for the light model. It is better at this if it gets the translation of the
+    /// sentence, but that has to be made first.
     pub fn find(
         &self,
         sentence: &str,
         word: Range<usize>,
-        translation: &str,
+        translation: Option<&str>,
         language: Language,
         stop: &Stop,
         on_text: impl FnMut(&str),
     ) -> Result<String> {
         let talk = light::word(sentence, word, translation, language);
-        self.ask(&talk, 48, stop, on_text)
+        let place = translation.map_or(EXPLAIN, |_| CHECK);
+        self.ask(place, &talk, 48, stop, on_text)
     }
 
     /// Translates a passage. `context` is text around it, or empty.
@@ -203,7 +225,7 @@ impl Translator {
                  [Source Text]\n{text}"
             )
         };
-        self.ask(&[question], 1500, stop, on_text)
+        self.ask(TRANSLATE, &[question], 1500, stop, on_text)
     }
 
     /// The last text of the talk is the question. If there are others before it, they are examples:
@@ -211,6 +233,7 @@ impl Translator {
     /// answer so far, every time it grows.
     fn ask(
         &self,
+        place: usize,
         talk: &[String],
         longest: u32,
         stop: &Stop,
@@ -223,7 +246,13 @@ impl Translator {
             return Ok(answer.clone());
         }
         drop(known);
-        let answer = self.address()?.ask(talk, longest, stop, &mut on_text)?;
+        let address = self.address()?;
+        let turn = self.turn.lock().unwrap();
+        if stop.is_stopped() {
+            return Ok(String::new());
+        }
+        let answer = address.ask(place, talk, longest, stop, &mut on_text)?;
+        drop(turn);
         *self.last.lock().unwrap() = Some(Instant::now());
         if !stop.is_stopped() {
             let mut known = self.known.lock().unwrap();
@@ -256,6 +285,7 @@ impl Address {
 
     fn ask(
         &self,
+        place: usize,
         talk: &[String],
         longest: u32,
         stop: &Stop,
@@ -272,6 +302,7 @@ impl Address {
         };
         let body = json!({
             "messages": messages.collect::<Vec<_>>(),
+            "id_slot": place,
             "stop": ends,
             "temperature": 0,
             "repeat_penalty": 1.05,
@@ -337,9 +368,10 @@ impl Server {
             .current_dir(folder)
             .args(["--model", model.file(), "--host", "127.0.0.1"])
             .args(["--port", &port.to_string(), "--api-key", &key])
-            // Two questions at once, so that a new one does not wait for one that is given up.
-            // They share their memory, since one of them is usually short.
-            .args(["--parallel", "2", "--ctx-size", "4096", "--kv-unified"])
+            // All places share their memory, and nothing else is kept.
+            .args(["--parallel", &PLACES.to_string()])
+            .args(["--ctx-size", "4096", "--kv-unified"])
+            .args(["--cache-ram", "0", "--no-cache-idle-slots"])
             .args(["--reasoning", "off", "--no-ui"])
             .args(["--sleep-idle-seconds", &REST_AFTER.to_string()])
             .stdin(Stdio::null())

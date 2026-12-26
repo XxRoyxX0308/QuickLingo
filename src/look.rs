@@ -47,7 +47,8 @@ pub struct Found {
     pub text: String,
     pub place: Range<usize>,
     pub sentence: String,
-    /// The bytes of the word in the sentence.
+    /// The part of the sentence that matters for the word, and the bytes of the word in there.
+    pub part: String,
     pub spot: Range<usize>,
     /// Other text on the screen, if the one around the word is short or stops in the middle.
     pub nearby: String,
@@ -62,6 +63,25 @@ impl Found {
         self.word == other.word
             && touches(&self.areas[0], &other.areas[0])
             && is_similar(&self.sentence, &other.sentence)
+    }
+
+    /// Other text that helps to translate the part, or nothing.
+    fn context(&self, is_light: bool) -> String {
+        let (mut nearby, mut text) = (self.nearby.as_str(), self.text.as_str());
+        if is_light && self.part.chars().count() >= VERY_SHORT {
+            return String::new();
+        } else if is_light {
+            let start = self.place.start - self.spot.start;
+            text = close_to(text, start..start + self.part.len(), LITTLE);
+            nearby = close_to(nearby, 0..0, LITTLE * 2);
+        }
+        let context = [nearby, text].join("\n");
+        let context = context.trim();
+        if context == self.part {
+            String::new()
+        } else {
+            context.to_owned()
+        }
     }
 }
 
@@ -107,23 +127,24 @@ pub fn find(tools: &Tools, sight: &Sight, point: (i32, i32), scale: f32) -> Resu
     };
     let sentence = passage.sentence_around(&word);
     let text = passage.text();
-    let is_finished = passage.is_finished(&sentence);
-    let short = match tools.translator.model() {
-        Model::Best => SHORT,
-        Model::Light => VERY_SHORT,
+    let part = passage.part_around(&word, &sentence);
+    let needs_more = match tools.translator.model() {
+        Model::Best => text.chars().count() < SHORT || !passage.is_finished(&sentence),
+        Model::Light => part.len() < VERY_SHORT,
     };
-    let nearby = if text.chars().count() < short || !is_finished {
+    let nearby = if needs_more {
         sight.nearby(&tools.ocr, number)?
     } else {
         String::new()
     };
     let place = passage.bytes(&word);
-    let start = passage.bytes(&sentence).start;
+    let start = passage.bytes(&part).start;
     Ok(Some(Found {
         word: passage.part(word.clone()),
         text,
         spot: place.start - start..place.end - start,
         place,
+        part: passage.part(part),
         sentence: passage.part(sentence),
         nearby,
         areas: passage.areas(word),
@@ -220,7 +241,7 @@ impl Look {
             if let Err(error) = look.ask(&found, &stop, &mut card, &say) {
                 card.note = error;
             }
-            card.busy = false;
+            (card.busy, card.guess) = (false, false);
             say(&card);
             // Nothing is on its way any more.
             stop.stop();
@@ -229,57 +250,51 @@ impl Look {
 
     fn ask(&self, found: &Found, stop: &Stop, card: &mut Card, say: &dyn Fn(&Card)) -> Result<()> {
         let (translator, language) = (&self.tools.translator, self.language);
-        let (text, place) = (&found.text, found.place.clone());
-        let is_alone = found.sentence.chars().count() <= found.word.chars().count() + 2;
+        let is_alone = found.part.chars().count() <= found.word.chars().count() + 2;
         let is_light = translator.model() == Model::Light;
-        if !is_light {
-            translator.explain(text, place, &found.nearby, language, stop, |meaning| {
-                card.meaning = meaning.to_owned();
-                card.note.clear();
-                say(card);
-            })?;
-            if stop.is_stopped() || is_alone {
-                return Ok(());
-            }
-        }
-        let (mut nearby, mut text) = (found.nearby.as_str(), text.as_str());
-        if is_light {
-            let start = found.place.start - found.spot.start;
-            text = close_to(text, start..start + found.sentence.len(), LITTLE);
-            nearby = close_to(nearby, 0..0, LITTLE * 2);
-        }
-        let context = [nearby, text].join("\n");
-        let context = context.trim();
-        let context = if context == found.sentence {
-            ""
-        } else {
-            context
-        };
-        translator.translate(&found.sentence, context, language, stop, |sentence| {
-            let place = if is_alone {
-                &mut card.meaning
-            } else {
-                &mut card.sentence
-            };
-            *place = sentence.to_owned();
+        let on_meaning = |card: &mut Card, meaning: &str| {
+            card.meaning = meaning.to_owned();
             card.note.clear();
             say(card);
-        })?;
-        if stop.is_stopped() || is_alone || !is_light {
+        };
+        if !is_light {
+            let (text, place) = (&found.text, found.place.clone());
+            translator.explain(text, place, &found.nearby, language, stop, |meaning| {
+                on_meaning(card, meaning)
+            })?;
+            if is_alone {
+                return Ok(());
+            }
+        } else if !is_alone {
+            // Usually right already. The translation below tells whether it is.
+            card.guess = true;
+            let spot = found.spot.clone();
+            translator.find(&found.part, spot, None, language, stop, |meaning| {
+                on_meaning(card, meaning)
+            })?;
+        }
+        if stop.is_stopped() {
             return Ok(());
         }
-        let (spot, translation) = (found.spot.clone(), card.sentence.clone());
-        translator.find(
-            &found.sentence,
-            spot,
-            &translation,
-            language,
-            stop,
-            |meaning| {
-                card.meaning = meaning.to_owned();
+
+        let context = found.context(is_light);
+        translator.translate(&found.part, &context, language, stop, |text| {
+            if is_alone {
+                on_meaning(card, text);
+            } else {
+                card.sentence = text.to_owned();
                 say(card);
-            },
-        )?;
+            }
+        })?;
+        if card.guess && !stop.is_stopped() && card.meaning_below().is_none() {
+            let (spot, below) = (found.spot.clone(), card.sentence.clone());
+            let better =
+                translator.find(&found.part, spot, Some(&below), language, stop, |_| ())?;
+            if !better.is_empty() {
+                card.meaning = better;
+            }
+        }
+        card.guess = false;
         Ok(())
     }
 }

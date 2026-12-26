@@ -2,6 +2,7 @@
 
 use crate::picture::{Area, Picture};
 use crate::screen::bitmap_info;
+use std::ops::Range;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -109,6 +110,49 @@ impl Painter {
     }
 }
 
+impl Painter {
+    /// Like a block, but what does not fit into some lines is left out.
+    pub fn short_block(&self, text: &str, style: Style, width: f32, lines: usize) -> Result<Block> {
+        let block = self.block(text, style, width)?;
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        unsafe { block.layout.GetMetrics(&mut metrics)? };
+        let mut all = vec![DWRITE_LINE_METRICS::default(); metrics.lineCount as usize];
+        if all.len() <= lines {
+            return Ok(block);
+        }
+        unsafe { block.layout.GetLineMetrics(Some(&mut all), &mut 0)? };
+        let fits: u32 = all[..lines].iter().map(|line| line.length).sum();
+        // The sign for that needs some space, too.
+        let fits = text.encode_utf16().take(fits.saturating_sub(3) as usize);
+        let text = String::from_utf16_lossy(&fits.collect::<Vec<u16>>());
+        self.block(&format!("{}\u{2026}", text.trim_end()), style, width)
+    }
+}
+
+impl Block {
+    /// Where a part of the text is, one area for each line. The range counts what Windows calls
+    /// letters, which are pieces of UTF-16.
+    pub fn areas(&self, part: Range<u32>) -> Result<Vec<Rect>> {
+        let mut found = vec![DWRITE_HIT_TEST_METRICS::default(); 8];
+        let mut count = 0;
+        let length = part.end - part.start;
+        unsafe {
+            self.layout.HitTestTextRange(
+                part.start,
+                length,
+                0.0,
+                0.0,
+                Some(&mut found),
+                &mut count,
+            )?
+        };
+        let found = found.into_iter().take(count as usize);
+        Ok(found
+            .map(|f| Rect::new(f.left, f.top, f.width, f.height))
+            .collect())
+    }
+}
+
 /// Something to draw on. Lengths are for a normal screen, and scaled up on a dense one.
 pub struct Paper<'a> {
     pub target: &'a ID2D1RenderTarget,
@@ -173,6 +217,15 @@ impl Rect {
             top,
             right,
             bottom,
+        }
+    }
+
+    pub fn shift(&self, x: f32, y: f32) -> Rect {
+        Rect {
+            left: self.left + x,
+            top: self.top + y,
+            right: self.right + x,
+            bottom: self.bottom + y,
         }
     }
 

@@ -8,6 +8,11 @@ use crate::picture::Area;
 use icu_segmenter::WordSegmenter;
 use std::ops::Range;
 
+/// How long the part of a sentence that is worth translating should be, counted in letters. The
+/// ones of languages without spaces say more, and count for three.
+const LEAST: usize = 20;
+const MOST: usize = 110;
+
 /// A place in reading direction. This makes lines from top to bottom, which follow each other
 /// from right to left, the same as all others.
 #[derive(Clone, Copy)]
@@ -256,6 +261,90 @@ impl Passage {
         start..end.map_or(self.letters.len(), |i| i + 1)
     }
 
+    /// The part of a sentence around a word, such as up to the next comma. Sentences can be long,
+    /// and most of a long one does not matter for the word.
+    pub fn part_around(&self, word: &Range<usize>, sentence: &Range<usize>) -> Range<usize> {
+        let length = |range: Range<usize>| -> usize {
+            let letters = self.letters[range].iter();
+            letters
+                .map(|s| if is_dense(s.letter) { 3 } else { 1 })
+                .sum()
+        };
+        let mut cuts = vec![sentence.start];
+        cuts.extend(
+            (sentence.start..sentence.end - 1)
+                .filter(|&i| self.is_cut(i))
+                .map(|i| i + 1),
+        );
+        cuts.push(sentence.end);
+        let mut first = cuts.partition_point(|&cut| cut <= word.start) - 1;
+        let mut last = cuts.partition_point(|&cut| cut < word.end);
+        while length(cuts[first]..cuts[last]) < LEAST && last - first < cuts.len() - 1 {
+            if last < cuts.len() - 1 {
+                last += 1;
+            } else {
+                first -= 1;
+            }
+        }
+
+        let all = cuts[first]..cuts[last];
+        let (mut start, mut end) = (word.start, word.end);
+        while length(start..end) < MOST && (start > all.start || end < all.end) {
+            start = start.saturating_sub(1).max(all.start);
+            end = (end + 1).min(all.end);
+        }
+        let letter = |i: usize| self.letters[i].letter;
+        // Only whole words.
+        let is_inside = |i: usize| belong_together(letter(i - 1), letter(i));
+        while start > all.start && start < word.start && is_inside(start) {
+            start += 1;
+        }
+        while end < all.end && end > word.end && is_inside(end) {
+            end -= 1;
+        }
+        // Nothing that only stands between two parts.
+        let is_between = |i: usize| letter(i).is_whitespace() || is_separator(letter(i));
+        while start < word.start && is_between(start) {
+            start += 1;
+        }
+        while end > word.end && is_between(end - 1) {
+            end -= 1;
+        }
+        start..end
+    }
+
+    /// Whether a new part of a sentence begins after this letter.
+    fn is_cut(&self, index: usize) -> bool {
+        let letter = |i: usize| self.letters.get(i).map(|spot| spot.letter);
+        let (before, this, after) = (
+            index.checked_sub(1).and_then(letter),
+            self.letters[index].letter,
+            letter(index + 1),
+        );
+        let is_free = after.is_none_or(|c| c.is_whitespace() || is_dense(c));
+        match this {
+            '，' | '、' | '；' | '：' | '）' | '—' => true,
+            // Not in "1,000" and "10:30".
+            ',' | ';' | ':' | ')' => is_free,
+            '"' | '\u{201D}' | '\'' | '\u{2019}' => is_free && before == Some(','),
+            '-' | '–' | '|' | '•' | '·' => is_free && before.is_none_or(char::is_whitespace),
+            _ => matches!(after, Some('(' | '（')) || this.is_whitespace() && self.is_gap(index),
+        }
+    }
+
+    /// Whether a space is so wide that different things stand on both sides, as in a menu.
+    fn is_gap(&self, space: usize) -> bool {
+        let place = |i: usize| self.letters.get(i).and_then(|spot| spot.place);
+        let before = space.checked_sub(1).and_then(place);
+        let (Some((line, a)), Some((next, b))) = (before, place(space + 1)) else {
+            return false;
+        };
+        let letters = &self.lines[line].letters;
+        let area = self.lines[line].area;
+        let size = area.width().min(area.height()) as f32;
+        line == next && letters[b].from - letters[a].to > size * 1.2
+    }
+
     /// Whether a sentence is complete, or goes on somewhere else.
     pub fn is_finished(&self, sentence: &Range<usize>) -> bool {
         sentence.end > 0 && self.ends_sentence(sentence.end - 1)
@@ -354,6 +443,27 @@ impl Passage {
 
 fn belong_together(a: char, b: char) -> bool {
     !(a.is_whitespace() || b.is_whitespace() || is_dense(a) || is_dense(b))
+}
+
+/// What stands between the parts of a sentence.
+fn is_separator(c: char) -> bool {
+    matches!(
+        c,
+        ',' | ';'
+            | ':'
+            | '，'
+            | '、'
+            | '；'
+            | '：'
+            | '-'
+            | '–'
+            | '—'
+            | '|'
+            | '•'
+            | '·'
+            | '('
+            | '（'
+    )
 }
 
 fn is_stop(c: char) -> bool {
@@ -521,6 +631,36 @@ mod tests {
         let part = text.inside(Area::new(40, 0, 70, 60));
         assert_eq!(part.text(), "two three five");
         assert!(text.inside(Area::new(500, 0, 50, 50)).is_empty());
+    }
+
+    #[test]
+    fn only_the_part_around_a_word_matters() {
+        let part = |text: &str, word: &str| {
+            let passage = passage(&[text]);
+            let start = text[..text.find(word).unwrap()].chars().count();
+            let word = start..start + word.chars().count();
+            let sentence = passage.sentence_around(&word);
+            passage.part(passage.part_around(&word, &sentence))
+        };
+        let text = "If you want to be safe, turn on the second lock, and never open links.";
+        assert_eq!(part(text, "turn"), "turn on the second lock");
+        assert_eq!(part(text, "links"), "and never open links.");
+        // Very short parts say too little, so they get the next one or the one before.
+        let text = "However, it costs 1,000 euros (a lot), I think.";
+        assert_eq!(part(text, "However"), "However, it costs 1,000 euros");
+        assert_eq!(
+            part(text, "think"),
+            "it costs 1,000 euros (a lot), I think."
+        );
+        let text = "結局、部長が首を縦に振らなかったため、決定は来月まで持ち越された。";
+        assert_eq!(part(text, "首"), "部長が首を縦に振らなかったため");
+        assert_eq!(part(text, "結局"), "結局、部長が首を縦に振らなかったため");
+        // Without any commas, only so many words on both sides.
+        let text = "word ".repeat(60) + "middle" + &" word".repeat(60);
+        let short = part(&text, "middle");
+        assert!(short.starts_with("word ") && short.ends_with(" word"));
+        assert!((90..=MOST).contains(&short.len()), "{}", short.len());
+        assert_eq!(part("It is short.", "short"), "It is short.");
     }
 
     #[test]
