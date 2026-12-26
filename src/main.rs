@@ -13,8 +13,9 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let store = Store::default_folder().map(Store::new);
-    let kit = tools::kit(tools::default_folder().unwrap_or_default());
-    let mut app = match QuickLingo::new(store, kit, true) {
+    let folder = tools::default_folder().unwrap_or_default();
+    let kits = move |model| tools::kit(folder.clone(), model);
+    let mut app = match QuickLingo::new(store, kits, true) {
         Ok(app) => app,
         Err(error) => {
             system::complain(&error);

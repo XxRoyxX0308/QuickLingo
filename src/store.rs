@@ -1,6 +1,7 @@
 //! Remembers the choices for the next start.
 
 use crate::lang::Language;
+use crate::model::Model;
 use crate::shortcut::Shortcut;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -10,6 +11,8 @@ use std::path::PathBuf;
 #[serde(default)]
 pub struct Settings {
     pub language: Language,
+    /// `None` until there is a choice. Then it depends on the computer.
+    pub model: Option<Model>,
     /// Held to look up the word under the mouse.
     pub word: Shortcut,
     /// Pressed to choose a passage.
@@ -20,6 +23,7 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             language: Language::default(),
+            model: None,
             word: Shortcut::alt('Q'),
             passage: Shortcut::alt('W'),
         }
@@ -69,6 +73,7 @@ mod tests {
         assert_eq!(store.load(), Settings::default());
         let settings = Settings {
             language: "ja".to_owned().into(),
+            model: Some(Model::Light),
             passage: Shortcut::alt('E'),
             ..Settings::default()
         };

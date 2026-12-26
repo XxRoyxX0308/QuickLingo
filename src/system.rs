@@ -1,11 +1,13 @@
 //! Small helpers for talking to Windows.
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::Registry::*;
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
@@ -27,6 +29,25 @@ pub fn open_running() -> bool {
         let click = LPARAM(WM_LBUTTONUP as isize);
         PostMessageW(Some(desk), crate::tray::MESSAGE, WPARAM(0), click).is_ok()
     }
+}
+
+/// Gigabytes of memory that the computer has, and that its best graphics card has for itself.
+pub fn memory() -> (f32, f32) {
+    let gigabytes = |bytes: u64| bytes as f32 / (1u64 << 30) as f32;
+    let mut computer = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    let mut card = 0;
+    unsafe {
+        let _ = GlobalMemoryStatusEx(&mut computer);
+        if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
+            let cards = (0..).map_while(|i| factory.EnumAdapters1(i).ok());
+            let cards = cards.filter_map(|card| card.GetDesc1().ok());
+            card = cards.map(|c| c.DedicatedVideoMemory).max().unwrap_or(0);
+        }
+    }
+    (gigabytes(computer.ullTotalPhys), gigabytes(card as u64))
 }
 
 /// For problems that happen before there is a window.

@@ -2,22 +2,22 @@
 
 use crate::Result;
 use crate::kit::{Contents, Item, Kit};
+use crate::model::Model;
 use crate::ocr::{FINDER, Ocr, READERS};
-use crate::translator::{MODEL, PROGRAM, Translator};
+use crate::translator::{PROGRAM, Translator};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Reads and translates.
 pub struct Tools {
     pub ocr: Ocr,
-    pub translator: Translator,
+    pub translator: Arc<Translator>,
 }
 
 impl Tools {
-    pub fn load(folder: &Path) -> Result<Tools> {
-        Ok(Tools {
-            ocr: Ocr::load(folder)?,
-            translator: Translator::new(folder.to_owned()),
-        })
+    pub fn load(folder: &Path, translator: Arc<Translator>) -> Result<Tools> {
+        let ocr = Ocr::load(folder)?;
+        Ok(Tools { ocr, translator })
     }
 }
 
@@ -26,13 +26,35 @@ pub fn default_folder() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("QuickLingo"))
 }
 
-pub fn kit(folder: PathBuf) -> Kit {
-    Kit {
-        folder,
-        items: ITEMS,
-    }
+/// Everything that is needed to translate with this model.
+pub fn kit(folder: PathBuf, model: Model) -> Kit {
+    let mut items = ITEMS.to_vec();
+    items.push(match model {
+        Model::Best => BEST,
+        Model::Light => LIGHT,
+    });
+    Kit { folder, items }
 }
 
+const BEST: Item = Item {
+    url: "https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/\
+          4447cb3fa166b0a9b7219fe942a7fa979ac46423/Hy-MT3-7B-Q4_K_M.gguf",
+    file: Model::Best.file(),
+    size: 5_145_531_232,
+    sha256: "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9",
+    contents: None,
+};
+
+const LIGHT: Item = Item {
+    url: "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/\
+          02969629feae5b30a9c084179517a5de188f8862/Hy-MT3-1.8B-Q4_K_M.gguf",
+    file: Model::Light.file(),
+    size: 1_348_432_160,
+    sha256: "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942",
+    contents: None,
+};
+
+/// What both models need.
 const ITEMS: &[Item] = &[
     Item {
         url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/\
@@ -89,14 +111,6 @@ const ITEMS: &[Item] = &[
             is_wanted: is_needed,
             last: PROGRAM,
         }),
-    },
-    Item {
-        url: "https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/\
-              4447cb3fa166b0a9b7219fe942a7fa979ac46423/Hy-MT3-7B-Q4_K_M.gguf",
-        file: MODEL,
-        size: 5_145_531_232,
-        sha256: "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9",
-        contents: None,
     },
 ];
 

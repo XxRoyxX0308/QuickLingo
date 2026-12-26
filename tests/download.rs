@@ -1,12 +1,13 @@
-//! Downloads everything but the big model, and checks that the model is still there. This needs
+//! Downloads everything but the big models, and checks that the models are still there. This needs
 //! internet, and so it only runs when asked for:
 //!
 //!     cargo test --release --test download -- --ignored --nocapture
 
 use quicklingo::kit::{Kit, agent};
+use quicklingo::model::Model;
 use quicklingo::ocr::Ocr;
 use quicklingo::tools::kit;
-use quicklingo::translator::{MODEL, PROGRAM};
+use quicklingo::translator::PROGRAM;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -15,16 +16,20 @@ use std::time::{Duration, Instant};
 fn everything_can_be_downloaded() {
     let name = format!("quicklingo-download-{}", std::process::id());
     let folder = std::env::temp_dir().join(name);
-    let all = kit(folder.clone());
-    let (model, small) = all.items.split_last().unwrap();
-    assert_eq!(model.file, MODEL);
-    let head = agent().head(model.url).call().unwrap();
-    let size = head.headers()["content-length"].to_str().unwrap();
-    assert_eq!(size, model.size.to_string());
+    for model in Model::ALL {
+        let item = kit(folder.clone(), model).items.pop().unwrap();
+        assert_eq!(item.file, model.file());
+        let head = agent().head(item.url).call().unwrap();
+        let size = head.headers()["content-length"].to_str().unwrap();
+        assert_eq!(size, item.size.to_string());
+    }
 
+    let all = kit(folder.clone(), Model::Light);
+    let mut items = all.items.clone();
+    items.pop();
     let kit = Kit {
         folder: folder.clone(),
-        items: small,
+        items,
     };
     let (download, start) = (kit.download(), Instant::now());
     let outcome = loop {

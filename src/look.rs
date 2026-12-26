@@ -4,6 +4,7 @@ use crate::Result;
 use crate::bubble::Card;
 use crate::desk::{Event, Mailbox};
 use crate::lang::Language;
+use crate::model::Model;
 use crate::picture::Area;
 use crate::screen::{self, Screen};
 use crate::sight::Sight;
@@ -21,8 +22,15 @@ const REACH: f32 = 14.0;
 const MARGIN: f32 = 110.0;
 /// How often to look again when the mouse stands still. A movie goes on.
 const AGAIN: Duration = Duration::from_millis(300);
+/// How long to wait with that while the translator works, because on slow computers reading takes
+/// time away from it.
+const PATIENCE: Duration = Duration::from_secs(3);
 /// Text with fewer letters is hard to understand alone, such as the name of a button.
 const SHORT: usize = 80;
+/// The same for the light model. It runs on slow computers, where all other text costs time.
+const VERY_SHORT: usize = 25;
+/// Letters that the light model gets to see before the sentence, and as many after it.
+const LITTLE: usize = 120;
 
 pub struct Look {
     pub language: Language,
@@ -39,6 +47,8 @@ pub struct Found {
     pub text: String,
     pub place: Range<usize>,
     pub sentence: String,
+    /// The bytes of the word in the sentence.
+    pub spot: Range<usize>,
     /// Other text on the screen, if the one around the word is short or stops in the middle.
     pub nearby: String,
     /// Where the word is on the screen. It has two parts if it goes on in the next line.
@@ -53,6 +63,15 @@ impl Found {
             && touches(&self.areas[0], &other.areas[0])
             && is_similar(&self.sentence, &other.sentence)
     }
+}
+
+/// Only the text close to a part of it.
+fn close_to(text: &str, part: Range<usize>, letters: usize) -> &str {
+    let mut before = text[..part.start].char_indices().rev();
+    let start = before.nth(letters - 1).map_or(0, |(place, _)| place);
+    let mut after = text[part.end..].char_indices();
+    let end = after.nth(letters);
+    &text[start..end.map_or(text.len(), |(place, _)| part.end + place)]
 }
 
 /// Whether most of the words are the same.
@@ -89,15 +108,22 @@ pub fn find(tools: &Tools, sight: &Sight, point: (i32, i32), scale: f32) -> Resu
     let sentence = passage.sentence_around(&word);
     let text = passage.text();
     let is_finished = passage.is_finished(&sentence);
-    let nearby = if text.chars().count() < SHORT || !is_finished {
+    let short = match tools.translator.model() {
+        Model::Best => SHORT,
+        Model::Light => VERY_SHORT,
+    };
+    let nearby = if text.chars().count() < short || !is_finished {
         sight.nearby(&tools.ocr, number)?
     } else {
         String::new()
     };
+    let place = passage.bytes(&word);
+    let start = passage.bytes(&sentence).start;
     Ok(Some(Found {
         word: passage.part(word.clone()),
         text,
-        place: passage.bytes(&word),
+        spot: place.start - start..place.end - start,
+        place,
         sentence: passage.part(sentence),
         nearby,
         areas: passage.areas(word),
@@ -136,7 +162,9 @@ impl Look {
         let mut last = (screen::mouse(), None::<Instant>);
         while !over.is_stopped() {
             let mouse = screen::mouse();
-            if last.0 == mouse && last.1.is_some_and(|time| time.elapsed() < AGAIN) {
+            let is_busy = shown.is_some() && !answer.is_stopped();
+            let pause = if is_busy { PATIENCE } else { AGAIN };
+            if last.0 == mouse && last.1.is_some_and(|time| time.elapsed() < pause) {
                 std::thread::sleep(Duration::from_millis(10));
                 continue;
             }
@@ -194,21 +222,33 @@ impl Look {
             }
             card.busy = false;
             say(&card);
+            // Nothing is on its way any more.
+            stop.stop();
         });
     }
 
     fn ask(&self, found: &Found, stop: &Stop, card: &mut Card, say: &dyn Fn(&Card)) -> Result<()> {
-        let (translator, language) = (&self.tools.translator, self.language.for_model());
+        let (translator, language) = (&self.tools.translator, self.language);
         let (text, place) = (&found.text, found.place.clone());
-        translator.explain(text, place, &found.nearby, language, stop, |meaning| {
-            card.meaning = meaning.to_owned();
-            card.note.clear();
-            say(card);
-        })?;
-        if stop.is_stopped() || found.sentence.chars().count() <= found.word.chars().count() + 2 {
-            return Ok(());
+        let is_alone = found.sentence.chars().count() <= found.word.chars().count() + 2;
+        let is_light = translator.model() == Model::Light;
+        if !is_light {
+            translator.explain(text, place, &found.nearby, language, stop, |meaning| {
+                card.meaning = meaning.to_owned();
+                card.note.clear();
+                say(card);
+            })?;
+            if stop.is_stopped() || is_alone {
+                return Ok(());
+            }
         }
-        let context = [found.nearby.as_str(), text.as_str()].join("\n");
+        let (mut nearby, mut text) = (found.nearby.as_str(), text.as_str());
+        if is_light {
+            let start = found.place.start - found.spot.start;
+            text = close_to(text, start..start + found.sentence.len(), LITTLE);
+            nearby = close_to(nearby, 0..0, LITTLE * 2);
+        }
+        let context = [nearby, text].join("\n");
         let context = context.trim();
         let context = if context == found.sentence {
             ""
@@ -216,9 +256,30 @@ impl Look {
             context
         };
         translator.translate(&found.sentence, context, language, stop, |sentence| {
-            card.sentence = sentence.to_owned();
+            let place = if is_alone {
+                &mut card.meaning
+            } else {
+                &mut card.sentence
+            };
+            *place = sentence.to_owned();
+            card.note.clear();
             say(card);
         })?;
+        if stop.is_stopped() || is_alone || !is_light {
+            return Ok(());
+        }
+        let (spot, translation) = (found.spot.clone(), card.sentence.clone());
+        translator.find(
+            &found.sentence,
+            spot,
+            &translation,
+            language,
+            stop,
+            |meaning| {
+                card.meaning = meaning.to_owned();
+                say(card);
+            },
+        )?;
         Ok(())
     }
 }
@@ -272,6 +333,16 @@ mod tests {
             scale: 1.0,
         };
         assert_eq!(around((600, 10), &screen), screen.area);
+    }
+
+    #[test]
+    fn only_some_text_is_taken() {
+        let text = "Früher. Über uns. Später.";
+        let part = text.find("Über").unwrap()..text.find(" Später").unwrap();
+        assert_eq!(close_to(text, part.clone(), 100), text);
+        assert_eq!(close_to(text, part.clone(), 3), "r. Über uns. Sp");
+        assert_eq!(close_to(text, 0..0, 6), "Früher");
+        assert_eq!(close_to("", 0..0, 6), "");
     }
 
     #[test]

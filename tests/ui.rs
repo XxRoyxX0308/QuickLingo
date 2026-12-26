@@ -6,18 +6,28 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use quicklingo::app::{QuickLingo, SIZE};
 use quicklingo::kit::{Item, Kit};
+use quicklingo::model::Model;
 use quicklingo::shortcut::Shortcut;
 use quicklingo::store::{Settings, Store};
 use std::path::PathBuf;
 
 /// This is no address, so the download fails right away.
-const NOWHERE: &[Item] = &[Item {
-    url: "nowhere",
-    file: "model.bin",
-    size: 5_200_000_000,
-    sha256: "0000",
-    contents: None,
-}];
+fn nowhere(model: Model) -> Vec<Item> {
+    vec![Item {
+        url: "nowhere",
+        file: model.file(),
+        size: match model {
+            Model::Best => 5_200_000_000,
+            Model::Light => 1_400_000_000,
+        },
+        sha256: "0000",
+        contents: None,
+    }]
+}
+
+fn nothing(_: Model) -> Vec<Item> {
+    Vec::new()
+}
 
 struct Window {
     harness: Harness<'static, Option<QuickLingo>>,
@@ -25,28 +35,30 @@ struct Window {
 }
 
 impl Window {
-    fn open(name: &str, items: &'static [Item]) -> Window {
+    fn open(name: &str, items: fn(Model) -> Vec<Item>) -> Window {
         let name = format!("quicklingo-{name}-{}", std::process::id());
         let folder = std::env::temp_dir().join(name);
         let _ = std::fs::remove_dir_all(&folder);
         let store = Store::new(folder.clone());
         let settings = Settings {
             language: "zh-TW".to_owned().into(),
+            model: Some(Model::Best),
             ..Settings::default()
         };
         store.save(&settings).unwrap();
-        let kit = Kit {
-            folder: folder.clone(),
-            items,
+        let place = folder.clone();
+        let kits = move |model| Kit {
+            folder: place.clone(),
+            items: items(model),
         };
-        let mut new = Some((store, kit));
+        let mut new = Some((store, kits));
         let harness = Harness::builder().with_size(SIZE).wgpu().build_ui_state(
             move |ui, app: &mut Option<QuickLingo>| match app {
                 Some(app) => app.draw(ui),
                 // Fonts take effect on the next frame, so draw nothing on the first one.
                 None => {
-                    let (store, kit) = new.take().unwrap();
-                    let mut made = QuickLingo::new(Some(store), kit, false).unwrap();
+                    let (store, kits) = new.take().unwrap();
+                    let mut made = QuickLingo::new(Some(store), kits, false).unwrap();
                     made.attach(ui.ctx());
                     *app = Some(made);
                 }
@@ -94,7 +106,7 @@ impl Drop for Window {
 
 #[test]
 fn a_fresh_start_asks_for_the_download() {
-    let mut window = Window::open("fresh", NOWHERE);
+    let mut window = Window::open("fresh", nowhere);
     assert!(window.shows("Download needed"));
     assert!(window.shows("5.2 GB"));
     window.shot("window-fresh");
@@ -118,8 +130,26 @@ fn a_fresh_start_asks_for_the_download() {
 }
 
 #[test]
+fn the_translator_can_be_changed() {
+    let mut window = Window::open("translator", nowhere);
+    assert!(window.shows("5.2 GB"));
+    window.click("Translator: Best");
+    window.shot("window-translators");
+    window.click("Light, 1.4 GB");
+    assert_eq!(window.saved().model, Some(Model::Light));
+    assert!(window.shows("Translator: Light"));
+    assert!(window.shows("downloaded once, 1.4 GB"));
+    window.shot("window-light");
+    // The best one is there already, so going back needs no download.
+    std::fs::write(window.folder.join(Model::Best.file()), "").unwrap();
+    window.click("Translator: Light");
+    window.click("Best, 5.2 GB");
+    assert!(window.shows("Ready") && !window.shows("Download needed"));
+}
+
+#[test]
 fn keys_can_be_changed() {
-    let mut window = Window::open("keys", &[]);
+    let mut window = Window::open("keys", nothing);
     assert!(window.shows("Ready"));
     window.shot("window-ready");
     window.click("Keys to look up a word: Alt+Q");
@@ -141,7 +171,7 @@ fn keys_can_be_changed() {
 
 #[test]
 fn the_language_can_be_changed() {
-    let mut window = Window::open("language", &[]);
+    let mut window = Window::open("language", nothing);
     assert!(window.shows("You can't just table the motion"));
     window.click("Translate into Traditional Chinese");
     window.shot("window-languages");

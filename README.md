@@ -41,13 +41,23 @@ choose them.
 
 ## The first start
 
-QuickLingo downloads what it needs once, 5.2 GB in total, to `%LOCALAPPDATA%\QuickLingo`.
-After that it works without internet. Delete that folder to get the space back.
+There are two translators to choose from. QuickLingo suggests the one that suits your
+computer, and you can change it in the window at any time.
 
-It needs Windows 10 version 2004 or newer. A graphics card with 8 GB of memory is
-recommended. It works without one, but then every answer takes a while. While nobody uses
-QuickLingo for 15 minutes, it gives the memory back, and the next answer takes a few
-seconds longer.
+| | Best | Light |
+| --- | --- | --- |
+| Download, only once | 5.2 GB | 1.4 GB |
+| Made for | A graphics card with 8 GB of memory | Most other computers |
+| Memory it takes without a graphics card | 9 GB | 2.5 GB |
+| Idioms | Knows most of them | Misses some, and is wrong a bit more often |
+
+After the download, it works without internet. Everything is in the folder
+`%LOCALAPPDATA%\QuickLingo`. Delete it to get the space back. If you changed the
+translator, the other one is still there: `translate.gguf` is Best, and
+`translate-light.gguf` is Light.
+
+It needs Windows 10 version 2004 or newer. While nobody uses QuickLingo for 15 minutes, it
+gives the memory back, and the next answer takes a few seconds longer.
 
 ## Good to know
 
@@ -77,10 +87,12 @@ These tests draw the cards and drive the real window contents off screen. Set
 `QUICKLINGO_SHOTS` to an existing folder to save screenshots.
 
 Other tests run only when asked for. The first ones read and translate pictures with the
-real models. The next one uses the real screen, mouse and keyboard, so do not touch
-anything while it runs. The last one downloads everything but the big model:
+best translator, and the next ones ask the light one. After that, the real screen, mouse
+and keyboard are used, so do not touch anything while that runs. The last one downloads
+everything but the translators:
 
     cargo test --release --test engine -- --ignored --nocapture
+    cargo test --release --test light -- --ignored --nocapture
     cargo test --release --test live -- --ignored --nocapture
     cargo test --release --test download -- --ignored --nocapture
 
@@ -104,6 +116,7 @@ From the keys to the card:
 | `ocr.rs` | Finding and reading lines in a picture |
 | `passage.rs` | Lines to passages, words and sentences |
 | `translator.rs` | The language model, and what it is asked |
+| `model.rs`, `light.rs` | The two models to choose from, and how to ask the light one |
 | `bubble.rs`, `layer.rs` | The card, and the kind of window it is in |
 | `paint.rs` | Drawing text and shapes |
 | `screen.rs`, `picture.rs` | Screens, screenshots, and pictures in general |
@@ -112,11 +125,12 @@ From the keys to the card:
 | `app.rs`, `theme.rs` | The window and its looks |
 | `lang.rs`, `store.rs` | The languages, and saved choices |
 
-To add a language to translate into, add it to the list in `lang.rs`.
+To add a language to translate into, add it to the lists in `lang.rs` and `light.rs`.
 
 Text is read by the models of [PP-OCR](https://github.com/PaddlePaddle/PaddleOCR), which
 are run by [RTen](https://crates.io/crates/rten). It is translated by
-[Hy-MT3](https://huggingface.co/tencent/Hy-MT3-7B), which is run by
+Hy-MT3 ([Best](https://huggingface.co/tencent/Hy-MT3-7B),
+[Light](https://huggingface.co/tencent/Hy-MT3-1.8B)), which is run by
 [llama.cpp](https://github.com/ggml-org/llama.cpp). The window is made with
 [egui](https://crates.io/crates/egui).
 

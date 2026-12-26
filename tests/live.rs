@@ -7,6 +7,7 @@ mod common;
 
 use quicklingo::desk::{Desk, Event, Notice};
 use quicklingo::layer::Layer;
+use quicklingo::model::Model;
 use quicklingo::paint::{CARD, Canvas, INK, Painter, Rect, Style};
 use quicklingo::picture::Area;
 use quicklingo::screen::{Screen, capture, mouse, use_real_dots};
@@ -14,6 +15,7 @@ use quicklingo::shortcut::Shortcut;
 use quicklingo::store::Settings;
 use quicklingo::system::create_window;
 use quicklingo::tools::{Tools, default_folder};
+use quicklingo::translator::Translator;
 use std::sync::Arc;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
@@ -86,6 +88,13 @@ fn listen(milliseconds: u64) {
         }
         wait(5);
     }
+}
+
+/// Reads and translates with the best model.
+fn tools() -> Arc<Tools> {
+    let folder = default_folder().unwrap();
+    let translator = Arc::new(Translator::new(folder.clone(), Model::Best));
+    Arc::new(Tools::load(&folder, translator).unwrap())
 }
 
 /// Lets go of all keys and puts the mouse back if it was moved, even if the test fails.
@@ -197,12 +206,13 @@ fn a_card_stays_while_the_keys_are_held() {
     };
     let settings = Settings {
         language: "zh-TW".to_owned().into(),
+        model: None,
         word: only(VK_F24),
         passage: only(VK_F23),
     };
     let desk = Desk::start(settings, |_| ()).unwrap();
-    let tools = Arc::new(Tools::load(&default_folder().unwrap()).unwrap());
-    tools.translator.start().unwrap();
+    let tools = tools();
+    tools.translator.start("zh-TW".to_owned().into()).unwrap();
     desk.send(Event::Tools(tools));
 
     let count = windows().len();
@@ -270,8 +280,8 @@ fn words_and_passages_on_the_real_screen() {
             passage: true
         }
     );
-    let tools = Arc::new(Tools::load(&default_folder().unwrap()).unwrap());
-    tools.translator.start().unwrap();
+    let tools = tools();
+    tools.translator.start("zh-TW".to_owned().into()).unwrap();
     desk.send(Event::Tools(tools));
 
     // Hold the keys and point at a word. Its card and its marker appear.

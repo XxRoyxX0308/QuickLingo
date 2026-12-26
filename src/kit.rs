@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// A file to download. Exact versions with checksums, so nothing else can ever be run or loaded.
+#[derive(Clone, Copy)]
 pub struct Item {
     pub url: &'static str,
     pub file: &'static str,
@@ -41,7 +42,7 @@ const LITTLE: u64 = 50_000_000;
 #[derive(Clone)]
 pub struct Kit {
     pub folder: PathBuf,
-    pub items: &'static [Item],
+    pub items: Vec<Item>,
 }
 
 /// A download in the background. Dropping it stops it. The next one goes on where it stopped.
@@ -83,6 +84,10 @@ impl Kit {
         self.missing() < LITTLE
     }
 
+    pub fn missing_megabytes(&self) -> u64 {
+        self.missing() / 1_000_000
+    }
+
     /// Bytes that are still to be downloaded.
     fn missing(&self) -> u64 {
         let is_missing = |item: &&Item| !self.folder.join(item.result()).is_file();
@@ -113,7 +118,7 @@ impl Kit {
     fn install(&self, shared: &Shared) -> Result<()> {
         std::fs::create_dir_all(&self.folder).map_err(cannot_save)?;
         let mut before = 0;
-        for item in self.items {
+        for item in &self.items {
             let report = |bytes| shared.loaded.store(before + bytes, Relaxed);
             if !self.folder.join(item.result()).is_file() {
                 self.fetch(item, shared, &report)?;
@@ -260,7 +265,7 @@ mod tests {
 
     #[test]
     fn an_update_only_misses_a_little() {
-        const ITEMS: &[Item] = &[
+        let items = vec![
             Item {
                 file: "new.dll",
                 size: 3_000_000,
@@ -275,7 +280,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let kit = Kit {
             folder: folder.clone(),
-            items: ITEMS,
+            items,
         };
         assert!(!kit.is_nearly_installed());
         std::fs::write(folder.join("model.bin"), "").unwrap();
@@ -295,7 +300,7 @@ mod tests {
         std::fs::write(&part, vec![7; DAMAGED.size as usize]).unwrap();
         let kit = Kit {
             folder: folder.clone(),
-            items: &[DAMAGED],
+            items: vec![DAMAGED],
         };
         assert!(!kit.is_installed());
         let outcome = kit.fetch_once(&DAMAGED, &Shared::default(), &|_| {});

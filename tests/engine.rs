@@ -5,7 +5,9 @@
 
 mod common;
 
+use quicklingo::lang::Language;
 use quicklingo::look::{Found, find};
+use quicklingo::model::Model;
 use quicklingo::paint::{CARD, Canvas, Color, INK, Painter, Rect, Style};
 use quicklingo::passage::join;
 use quicklingo::pick::{Piece, read};
@@ -13,15 +15,17 @@ use quicklingo::picture::{Area, Picture};
 use quicklingo::sight::Sight;
 use quicklingo::tools::{Tools, default_folder};
 use quicklingo::translator::{PROGRAM, Stop, Translator};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
-const TO: &str = "Traditional Chinese (Taiwan)";
+static TO: LazyLock<Language> = LazyLock::new(|| "zh-TW".to_owned().into());
 
 static TOOLS: LazyLock<Tools> = LazyLock::new(|| {
-    let tools = Tools::load(&default_folder().unwrap()).unwrap();
+    let folder = default_folder().unwrap();
+    let translator = Arc::new(Translator::new(folder.clone(), Model::Best));
+    let tools = Tools::load(&folder, translator).unwrap();
     let start = Instant::now();
-    tools.translator.start().unwrap();
+    tools.translator.start("zh-TW".to_owned().into()).unwrap();
     println!("the translator was ready after {:?}", start.elapsed());
     tools
 });
@@ -35,7 +39,7 @@ fn moving_on_to_the_next_word_is_fast() {
         let end = place + RIVER[place..].find(' ').unwrap();
         let (stop, start) = (Stop::default(), Instant::now());
         let meaning = translator
-            .explain(RIVER, place..end, "", TO, &stop, |_| ())
+            .explain(RIVER, place..end, "", *TO, &stop, |_| ())
             .unwrap();
         slowest = slowest.max(start.elapsed());
         println!(
@@ -46,7 +50,7 @@ fn moving_on_to_the_next_word_is_fast() {
         // The mouse moves on while the sentence is still being translated.
         let text = format!("{word}. {RIVER}");
         translator
-            .translate(&text, "", TO, &stop, |_| stop.stop())
+            .translate(&text, "", *TO, &stop, |_| stop.stop())
             .unwrap();
     }
     assert!(slowest.as_millis() < 1000, "{slowest:?}");
@@ -62,7 +66,9 @@ fn a_missing_library_is_explained() {
     let program = default_folder().unwrap().join(PROGRAM);
     std::fs::copy(program, folder.join(PROGRAM)).unwrap();
     let start = Instant::now();
-    let error = Translator::new(folder.clone()).start().unwrap_err();
+    let error = Translator::new(folder.clone(), Model::Best)
+        .start(*TO)
+        .unwrap_err();
     assert!(error.contains("missing"), "{error}");
     assert!(start.elapsed().as_secs() < 10);
     std::fs::remove_dir_all(folder).unwrap();
@@ -114,11 +120,11 @@ fn explain(found: &Found) -> (String, String) {
     let (start, stop, mut first) = (Instant::now(), Stop::default(), None);
     let translator = &TOOLS.translator;
     let (text, place) = (&found.text, found.place.clone());
-    let meaning = translator.explain(text, place, &found.nearby, TO, &stop, |_| {
+    let meaning = translator.explain(text, place, &found.nearby, *TO, &stop, |_| {
         first.get_or_insert(start.elapsed());
     });
     let (meaning, done) = (meaning.unwrap(), start.elapsed());
-    let sentence = translator.translate(&found.sentence, text, TO, &stop, |_| ());
+    let sentence = translator.translate(&found.sentence, text, *TO, &stop, |_| ());
     let sentence = sentence.unwrap();
     println!("  {} = {meaning}, after {first:?} and {done:?}", found.word);
     println!(
@@ -292,7 +298,7 @@ fn a_sentence_in_pieces_becomes_one() {
     );
     let answer = TOOLS
         .translator
-        .translate(&text, "", TO, &Stop::default(), |_| ());
+        .translate(&text, "", *TO, &Stop::default(), |_| ());
     let answer = answer.unwrap();
     println!("  {text} = {answer}");
     assert!(answer.contains('賣') || answer.contains("售"), "{answer}");
@@ -326,7 +332,7 @@ fn an_answer_nobody_needs_is_stopped() {
     let (stop, start) = (Stop::default(), Instant::now());
     let mut length = 0;
     let text = RIVER.repeat(4);
-    let answer = TOOLS.translator.translate(&text, "", TO, &stop, |text| {
+    let answer = TOOLS.translator.translate(&text, "", *TO, &stop, |text| {
         length = text.len();
         stop.stop();
     });
@@ -336,6 +342,6 @@ fn an_answer_nobody_needs_is_stopped() {
     // The half answer is not kept. Whoever asks again gets a whole one.
     let answer = TOOLS
         .translator
-        .translate(RIVER, "", TO, &Stop::default(), |_| ());
+        .translate(RIVER, "", *TO, &Stop::default(), |_| ());
     assert!(answer.unwrap().ends_with('。'));
 }

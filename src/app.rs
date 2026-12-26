@@ -1,18 +1,21 @@
-//! The window: which keys to press, which language to translate to, and the first download.
+//! The window: which keys to press, which language to translate to and with which model, and the
+//! first download.
 
 use crate::desk::{Desk, Event, Notice};
 use crate::kit::{Download, Kit};
 use crate::lang::Language;
+use crate::model::Model;
 use crate::shortcut::Shortcut;
 use crate::store::{Settings, Store};
 use crate::tools::Tools;
+use crate::translator::Translator;
 use crate::{Result, system, theme};
 use eframe::egui::{self, Align, Key, Layout, RichText, Role, Ui, ViewportCommand, WidgetInfo};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-pub const SIZE: [f32; 2] = [500.0, 610.0];
+pub const SIZE: [f32; 2] = [500.0, 668.0];
 
 /// Sentences to try it out, in which single words do not mean what they usually do.
 const SAMPLES: [(&str, &str); 3] = [
@@ -46,7 +49,11 @@ enum Job {
 pub struct QuickLingo {
     store: Option<Store>,
     settings: Settings,
+    /// What each model needs, and what is needed for the chosen one.
+    kits: Box<dyn Fn(Model) -> Kit>,
     kit: Kit,
+    suggested: Model,
+    translator: Option<Arc<Translator>>,
     stage: Stage,
     /// `None` in tests, which do not use the real keyboard and screen.
     desk: Option<Desk>,
@@ -63,8 +70,20 @@ pub struct QuickLingo {
 
 impl QuickLingo {
     /// Without `live`, nothing outside of the window is touched.
-    pub fn new(store: Option<Store>, kit: Kit, live: bool) -> Result<QuickLingo> {
-        let settings = store.as_ref().map(Store::load).unwrap_or_default();
+    pub fn new(
+        store: Option<Store>,
+        kits: impl Fn(Model) -> Kit + 'static,
+        live: bool,
+    ) -> Result<QuickLingo> {
+        let mut settings = store.as_ref().map(Store::load).unwrap_or_default();
+        let suggested = Model::suggested();
+        let model = settings.model.unwrap_or_else(|| {
+            // The first versions had no choice, and always loaded the best one.
+            let mut all = Model::ALL.into_iter();
+            let there = all.find(|model| kits(*model).is_nearly_installed());
+            there.unwrap_or(suggested)
+        });
+        settings.model = Some(model);
         let window = Arc::new(OnceLock::<egui::Context>::new());
         let (tell, notices) = channel();
         let awake = window.clone();
@@ -86,7 +105,10 @@ impl QuickLingo {
             choosing: None,
             problem: None,
             starts_with_windows: live && system::starts_with_windows(),
-            kit,
+            kit: kits(model),
+            kits: Box::new(kits),
+            suggested,
+            translator: None,
         };
         if app.kit.is_nearly_installed() {
             app.load();
@@ -114,7 +136,12 @@ impl QuickLingo {
         let _ = self.window.set(ctx.clone());
     }
 
-    /// Loads the tools in the background, and first the little that an update may need.
+    fn model(&self) -> Model {
+        self.settings.model.unwrap_or(self.suggested)
+    }
+
+    /// Loads the tools in the background, and first the little that an update may need. Until then,
+    /// the old ones keep working.
     fn load(&mut self) {
         let Some(desk) = &self.desk else {
             self.stage = Stage::Ready;
@@ -124,13 +151,23 @@ impl QuickLingo {
         self.stage = Stage::Loading(wait);
         let (mailbox, kit) = (desk.mailbox(), self.kit.clone());
         let window = self.window.clone();
+        let translator = Arc::new(Translator::new(kit.folder.clone(), self.model()));
+        let old = self.translator.replace(translator.clone());
+        let language = self.settings.language;
         std::thread::spawn(move || {
             let load = || {
                 kit.complete()?;
-                let tools = Arc::new(Tools::load(&kit.folder)?);
+                let tools = Arc::new(Tools::load(&kit.folder, translator.clone())?);
+                // Both together may be too much for the memory.
+                if let Some(old) = old {
+                    old.end();
+                }
+                if translator.is_over() {
+                    return Ok(());
+                }
                 // From here on, translations only have to wait for the translator.
                 mailbox.send(Event::Tools(tools.clone()));
-                tools.translator.start()
+                tools.translator.start(language)
             };
             let _ = done.send(load());
             if let Some(window) = window.get() {
@@ -205,6 +242,7 @@ impl QuickLingo {
                 self.shortcut(ui, Job::Word);
                 self.shortcut(ui, Job::Passage);
                 self.language(ui);
+                self.translator(ui);
                 self.start_with_windows(ui);
                 ui.add_space(10.0);
                 self.state(ui);
@@ -237,7 +275,7 @@ impl QuickLingo {
         ui.horizontal(|ui| {
             ui.set_min_height(48.0);
             ui.allocate_ui_with_layout(
-                egui::vec2(270.0, 48.0),
+                egui::vec2(245.0, 48.0),
                 Layout::top_down(Align::Min),
                 |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
@@ -368,6 +406,38 @@ impl QuickLingo {
         }
     }
 
+    fn translator(&mut self, ui: &mut Ui) {
+        let old = self.model();
+        let mut model = old;
+        Self::row(ui, "Translator", old.about(), |ui| {
+            let response = egui::ComboBox::from_id_salt("translator")
+                .selected_text(old.name())
+                .width(170.0)
+                .show_ui(ui, |ui| {
+                    for choice in Model::ALL {
+                        let size = gigabytes((self.kits)(choice).megabytes());
+                        let mut text = format!("{}, {size} GB", choice.name());
+                        if choice == self.suggested {
+                            text.push_str(", suggested for this computer");
+                        }
+                        ui.selectable_value(&mut model, choice, text);
+                    }
+                })
+                .response;
+            let label = format!("Translator: {}", old.name());
+            response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, &label));
+        });
+        if model != old {
+            self.settings.model = Some(model);
+            self.save();
+            self.kit = (self.kits)(model);
+            self.stage = Stage::Missing(None);
+            if self.kit.is_nearly_installed() {
+                self.load();
+            }
+        }
+    }
+
     fn start_with_windows(&mut self, ui: &mut Ui) {
         let mut on = self.starts_with_windows;
         let name = "Start with Windows";
@@ -384,7 +454,6 @@ impl QuickLingo {
 
     /// The download, or something to try QuickLingo out.
     fn state(&mut self, ui: &mut Ui) {
-        let gigabytes = |megabytes: u64| format!("{:.1}", megabytes as f64 / 1000.0);
         let all = self.kit.megabytes();
         match &self.stage {
             Stage::Missing(error) => {
@@ -392,7 +461,7 @@ impl QuickLingo {
                     "QuickLingo reads and translates on this computer. What it needs for that is \
                      downloaded once, {} GB. After that, it works without internet, and nothing \
                      you read is ever sent anywhere.",
-                    gigabytes(all)
+                    gigabytes(self.kit.missing_megabytes())
                 );
                 ui.label(theme::soft(text));
                 if let Some(error) = error {
@@ -406,6 +475,8 @@ impl QuickLingo {
                     "Download"
                 };
                 if theme::main_button(ui, button).clicked() {
+                    // The suggestion may change later, but what is downloaded stays.
+                    self.save();
                     self.stage = Stage::Downloading(self.kit.download());
                 }
             }
@@ -454,6 +525,10 @@ impl QuickLingo {
             });
         });
     }
+}
+
+fn gigabytes(megabytes: u64) -> String {
+    format!("{:.1}", megabytes as f64 / 1000.0)
 }
 
 /// The number that Windows has for a key, if it can be used.

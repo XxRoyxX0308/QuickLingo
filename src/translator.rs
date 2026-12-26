@@ -3,14 +3,16 @@
 //! The model is run by the free program llama.cpp, which is started in the background and
 //! answers on a private port. After a while without questions, it lets go of the memory.
 
-use crate::Result;
+use crate::lang::Language;
+use crate::model::Model;
+use crate::{Result, light};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
 use std::ops::Range;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -20,15 +22,16 @@ use windows::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetErro
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
-/// Names of the files.
 pub const PROGRAM: &str = "llama-server.exe";
-pub const MODEL: &str = "translate.gguf";
 
 /// Seconds without a question after which the memory is given back.
 const REST_AFTER: u64 = 900;
+/// Old computers with a slow disk need a while to load the model.
+const LONGEST_START: Duration = Duration::from_secs(600);
 /// Answers that are kept, for words that are looked at again.
 const KEPT: usize = 200;
 
+const OVER: &str = "The translator is being changed. Try again in a moment.";
 const INCOMPLETE: &str = "A file of the translator is missing. Delete the folder QuickLingo in \
                           %LOCALAPPDATA%, and start QuickLingo again to download it.";
 
@@ -48,6 +51,9 @@ impl Stop {
 
 pub struct Translator {
     folder: PathBuf,
+    model: Model,
+    /// Set when another one takes its place.
+    over: Stop,
     server: Mutex<Option<Server>>,
     /// Questions with their answers, oldest first.
     known: Mutex<Vec<(String, String)>>,
@@ -57,9 +63,11 @@ pub struct Translator {
 
 impl Translator {
     /// The folder is the one with the program and the model.
-    pub fn new(folder: PathBuf) -> Translator {
+    pub fn new(folder: PathBuf, model: Model) -> Translator {
         Translator {
             folder,
+            model,
+            over: Stop::default(),
             server: Mutex::default(),
             known: Mutex::default(),
             last: Mutex::default(),
@@ -68,15 +76,32 @@ impl Translator {
 
     /// Starts the program if it does not run, and waits until it is ready. The first questions
     /// after that take many seconds, so this asks some that are like the real ones.
-    pub fn start(&self) -> Result<()> {
+    pub fn start(&self, language: Language) -> Result<()> {
         let stop = Stop::default();
         for count in [1, 4] {
             let text = "The river had been rising for three days when they walked to the bank. ";
             let text = text.repeat(count);
-            self.explain(&text, 4..9, "", "French", &stop, |_| ())?;
-            self.translate(&text, "", "French", &stop, |_| ())?;
+            let translation = self.translate(&text, "", language, &stop, |_| ())?;
+            match self.model {
+                Model::Best => self.explain(&text, 4..9, "", language, &stop, |_| ())?,
+                Model::Light => self.find(&text, 4..9, &translation, language, &stop, |_| ())?,
+            };
         }
         Ok(())
+    }
+
+    pub fn model(&self) -> Model {
+        self.model
+    }
+
+    /// Ends the program for good, even while it is still starting. Its memory is free after that.
+    pub fn end(&self) {
+        self.over.stop();
+        *self.server.lock().unwrap() = None;
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.over.is_stopped()
     }
 
     /// Whether the next answer takes a few seconds, because the model has to be loaded first.
@@ -88,6 +113,9 @@ impl Translator {
     fn address(&self) -> Result<Address> {
         // Whoever comes second waits here until the first one has started it.
         let mut server = self.server.lock().unwrap();
+        if self.is_over() {
+            return Err(OVER.to_owned());
+        }
         if let Some(server) = server.as_mut()
             && server.runs()
         {
@@ -95,18 +123,18 @@ impl Translator {
         }
         // The old one has to be gone before a new one can take its memory.
         *server = None;
-        let new = Server::start(&self.folder)?;
+        let new = Server::start(&self.folder, self.model, &self.over)?;
         Ok(server.insert(new).address.clone())
     }
 
-    /// What a word means where it stands. `text` is everything around it, `word` the bytes of the
+    /// What a word means where it stands, for the best model. `text` is everything around it, `word` the bytes of the
     /// word in there, and `nearby` other text on the screen, or empty.
     pub fn explain(
         &self,
         text: &str,
         word: Range<usize>,
         nearby: &str,
-        language: &str,
+        language: Language,
         stop: &Stop,
         mut on_text: impl FnMut(&str),
     ) -> Result<String> {
@@ -122,15 +150,30 @@ impl Translator {
              {language}, the way a dictionary would: one or two short equivalents, no sentence. \
              If the word belongs to an idiom or a phrasal verb, even if its parts are apart, give \
              the meaning of the whole idiom instead.\n\n\
-             {nearby}Text:\n{before}**{word}**{after}\n\nMeaning of \"{word}\" here:"
+             {nearby}Text:\n{before}**{word}**{after}\n\nMeaning of \"{word}\" here:",
+            language = language.for_model()
         );
         // Several meanings can come in lines of their own.
         let one_line = |text: &str| {
             let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
             lines.collect::<Vec<_>>().join(" / ")
         };
-        self.ask(question, 48, stop, |text| on_text(&one_line(text)))
+        self.ask(&[question], 48, stop, |text| on_text(&one_line(text)))
             .map(|text| one_line(&text))
+    }
+
+    /// The same for the light model, which first has to translate the sentence.
+    pub fn find(
+        &self,
+        sentence: &str,
+        word: Range<usize>,
+        translation: &str,
+        language: Language,
+        stop: &Stop,
+        on_text: impl FnMut(&str),
+    ) -> Result<String> {
+        let talk = light::word(sentence, word, translation, language);
+        self.ask(&talk, 48, stop, on_text)
     }
 
     /// Translates a passage. `context` is text around it, or empty.
@@ -138,12 +181,16 @@ impl Translator {
         &self,
         text: &str,
         context: &str,
-        language: &str,
+        language: Language,
         stop: &Stop,
         on_text: impl FnMut(&str),
     ) -> Result<String> {
-        // The words that the model has been trained with.
-        let question = if context.is_empty() {
+        let own = (self.model == Model::Light).then(|| light::text(text, context, language));
+        let language = language.for_model();
+        // The words that the models have been trained with.
+        let question = if let Some(question) = own.flatten() {
+            question
+        } else if context.is_empty() {
             format!(
                 "Translate the following text into {language}. Note that you should only output \
                  the translated result without any additional explanation:\n\n{text}"
@@ -156,26 +203,27 @@ impl Translator {
                  [Source Text]\n{text}"
             )
         };
-        self.ask(question, 1500, stop, on_text)
+        self.ask(&[question], 1500, stop, on_text)
     }
 
-    /// `on_text` gets the whole answer so far, every time it grows.
+    /// The last text of the talk is the question. If there are others before it, they are examples:
+    /// questions with their answers, and this answer is just as short. `on_text` gets the whole
+    /// answer so far, every time it grows.
     fn ask(
         &self,
-        question: String,
+        talk: &[String],
         longest: u32,
         stop: &Stop,
         mut on_text: impl FnMut(&str),
     ) -> Result<String> {
+        let question = talk.concat();
         let known = self.known.lock().unwrap();
         if let Some((_, answer)) = known.iter().find(|(known, _)| *known == question) {
             on_text(answer);
             return Ok(answer.clone());
         }
         drop(known);
-        let answer = self
-            .address()?
-            .ask(&question, longest, stop, &mut on_text)?;
+        let answer = self.address()?.ask(talk, longest, stop, &mut on_text)?;
         *self.last.lock().unwrap() = Some(Instant::now());
         if !stop.is_stopped() {
             let mut known = self.known.lock().unwrap();
@@ -208,14 +256,23 @@ impl Address {
 
     fn ask(
         &self,
-        question: &str,
+        talk: &[String],
         longest: u32,
         stop: &Stop,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<String> {
         let failed = |error: &dyn std::fmt::Display| format!("The translator failed: {error}.");
+        let roles = ["user", "assistant"].into_iter().cycle();
+        let messages = roles.zip(talk);
+        let messages = messages.map(|(role, text)| json!({ "role": role, "content": text }));
+        let ends: &[&str] = if talk.len() > 1 {
+            &["\n", "(", "（"]
+        } else {
+            &[]
+        };
         let body = json!({
-            "messages": [{ "role": "user", "content": question }],
+            "messages": messages.collect::<Vec<_>>(),
+            "stop": ends,
             "temperature": 0,
             "repeat_penalty": 1.05,
             "max_tokens": longest,
@@ -264,7 +321,7 @@ struct Server {
 unsafe impl Send for Server {}
 
 impl Server {
-    fn start(folder: &std::path::Path) -> Result<Server> {
+    fn start(folder: &Path, model: Model, over: &Stop) -> Result<Server> {
         let failed =
             |error: &dyn std::fmt::Display| format!("The translator does not start: {error}.");
         // Lets Windows choose a port that is free.
@@ -278,10 +335,11 @@ impl Server {
         unsafe { SetErrorMode(SEM_FAILCRITICALERRORS) };
         let process = Command::new(folder.join(PROGRAM))
             .current_dir(folder)
-            .args(["--model", MODEL, "--host", "127.0.0.1"])
+            .args(["--model", model.file(), "--host", "127.0.0.1"])
             .args(["--port", &port.to_string(), "--api-key", &key])
             // Two questions at once, so that a new one does not wait for one that is given up.
-            .args(["--parallel", "2", "--ctx-size", "8192"])
+            // They share their memory, since one of them is usually short.
+            .args(["--parallel", "2", "--ctx-size", "4096", "--kv-unified"])
             .args(["--reasoning", "off", "--no-ui"])
             .args(["--sleep-idle-seconds", &REST_AFTER.to_string()])
             .stdin(Stdio::null())
@@ -315,7 +373,10 @@ impl Server {
                 }
                 return Err(failed(&status));
             }
-            if start.elapsed() > Duration::from_secs(120) {
+            if over.is_stopped() {
+                return Err(OVER.to_owned());
+            }
+            if start.elapsed() > LONGEST_START {
                 return Err(failed(&"it takes too long"));
             }
             std::thread::sleep(Duration::from_millis(50));

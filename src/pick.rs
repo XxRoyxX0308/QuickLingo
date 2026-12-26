@@ -381,7 +381,7 @@ impl Worker {
         };
         self.say(stop, about, &card);
         let text = join(&passages);
-        let (translator, language) = (&self.tools.translator, self.language.for_model());
+        let (translator, language) = (&self.tools.translator, self.language);
         translator.translate(&text, "", language, stop, |translation| {
             card.meaning = translation.to_owned();
             card.note.clear();
